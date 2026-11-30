@@ -85,7 +85,7 @@ alert_every_hours = 6
 low_balance_cmd = "~/.config/c0mpute/autoscale/vast-lowbalance.sh"
 
 # Extra 9B boxes while 9B jobs keep waiting; destroyed when idle. Same per-hour cap
-# Anthony approved for the 3060 (2026-11-18), at most 2 boxes and $3 a day.
+# Anthony approved for the 3060 (2026-11-18). 11-30: grows ONLY from profit (reinvest_share, seed $0, ceilings 8 / $50).
 # payback_multiple stays 0: earnings from other buyers are $0 today, so the 5x gate
 # (gpu-payback-5x-target) would never let it rent. Raise it once outside demand exists.
 [[pool]]
@@ -93,12 +93,15 @@ name = "9b-burst"
 models = ["eriktonon/qwen3.8-uncensored:9b"]
 api_key_file = "~/.config/c0mpute/autoscale/vast.key"
 max_nodes = 2
-max_usd_per_day = 3
+max_usd_per_day = 0                     # SEED: $0. Anthony 11-30: "new profits get used to buy more gpus at a profit"; nothing is rented until there is real surplus
 scale_out_waiting = 3
 scale_out_minutes = 5
 idle_minutes = 15
 boot_timeout_minutes = 15
 payback_multiple = 0
+reinvest_share = 0.8                    # 80% of 7d surplus (earned from other buyers - fixed GPU spend) funds the pool; 20% is kept as profit
+max_nodes_ceiling = 8
+max_usd_per_day_ceiling = 50
 
 [pool.rent]
 max_usd_per_hour = 0.12
