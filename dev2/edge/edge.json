@@ -41,6 +41,7 @@
     {"hosts": ["c0ncerts.pwa.pit.world"], "proxy": 3278, "upstream_host": "100.115.66.111", "max_body": "64MiB", "gzip": true},
     {"hosts": ["blum-mcp.pwa.pit.world"], "proxy": 8095, "upstream_host": "100.115.66.111", "max_body": "16MiB", "//": "blum-studio MCP server (Loann110/blum_studio 0.0.1, AGPL) for Anthony's c0mpute chat plugin, 2026-11-25. Vienna container /mnt/vdb/www/blum-mcp, bearer key in its .env. No gzip: Streamable HTTP/SSE."},
     {"hosts": ["c0upons.pwa.pit.world"], "proxy": 3231, "max_body": "64MiB", "gzip": true},
+    {"hosts": ["sk33p.pwa.pit.world"], "proxy": 8811, "max_body": "40MiB", "gzip": true, "//": "sk33p cloud: hosted sk33p API + remote MCP (profullstack/sk33p cloud/, docker compose sk33p-cloud), 2026-11-30. 40MiB = Pro 25 MB file as base64 JSON."},
     {"hosts": ["cigarunderground.pwa.pit.world"], "proxy": 3203, "max_body": "64MiB", "gzip": true},
     {"hosts": ["d1sks.pwa.pit.world"], "proxy": 3207, "max_body": "64MiB", "gzip": true},
     {"hosts": ["d3vices.pwa.pit.world"], "proxy": 3242, "max_body": "64MiB", "gzip": true},
