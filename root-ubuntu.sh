@@ -125,7 +125,10 @@
 #   DOTFILES_REPO=git@github.com:example/dotfiles.git
 #
 # Env overrides:
-#   SSH_PORT=22    port to open in ufw
+#   SSH_PORT=2202  port sshd listens on, opened in ufw. Not 22: bots hammer 22 and every
+#                  probe is a user-enumeration alert. 22 stays open too until you have
+#                  logged in on SSH_PORT and re-run with SSH_CLOSE_22=1 (a provider
+#                  firewall may be dropping the new port; netcup's does by default).
 #   SWAP_SIZE=2G   swapfile to create when the box has no swap (0 = never)
 #   SWAP_FILE=/swapfile   where that file goes
 #   SWAPPINESS=10  vm.swappiness once there is swap to speak of
@@ -177,7 +180,7 @@
 #                  driver that can (btrfs/zfs, not dir)
 #   SANDBOX_NESTING=0   allow docker inside a tenant container (weakens it;
 #                  sell a --vm instead)
-#   SANDBOX_SSH_PORT_BASE=2200      tenant N reaches their box on 2200+N
+#   SANDBOX_SSH_PORT_BASE=2300      tenant N reaches their box on 2300+N (2202 is sshd)
 #   SANDBOX_PORT_BASE=21000 SANDBOX_PORT_SPAN=100
 #                  the loopback band each tenant may publish dev apps on
 #   SANDBOX_IMAGE=images:ubuntu/24.04/cloud
@@ -259,7 +262,8 @@ read_server_config() {
 }
 read_server_config "$SERVER_CONFIG"
 
-SSH_PORT="${SSH_PORT:-22}"
+SSH_PORT="${SSH_PORT:-2202}"
+SSH_CLOSE_22="${SSH_CLOSE_22:-0}"
 ASSUME_YES="${ASSUME_YES:-0}"
 MOTD_URL="${MOTD_URL:-https://profullstack.com/motd}"
 MOTD_CACHE=/var/cache/profullstack-motd
@@ -399,7 +403,7 @@ SANDBOX_NESTING="${SANDBOX_NESTING:-0}"
 # Where a tenant's ports come from. Slot 0 gets ssh on 2200 and 21000-21099;
 # slot 1 gets 2201 and 21100-21199, and so on. The last $SANDBOX_MOSH_PORTS of
 # each band are udp, for mosh.
-SANDBOX_SSH_PORT_BASE="${SANDBOX_SSH_PORT_BASE:-2200}"
+SANDBOX_SSH_PORT_BASE="${SANDBOX_SSH_PORT_BASE:-2300}"
 SANDBOX_PORT_BASE="${SANDBOX_PORT_BASE:-21000}"
 SANDBOX_PORT_SPAN="${SANDBOX_PORT_SPAN:-100}"
 SANDBOX_MOSH_PORTS="${SANDBOX_MOSH_PORTS:-10}"
@@ -4134,8 +4138,43 @@ fi
 try "ufw default deny incoming"  ufw --force default deny incoming
 try "ufw default allow outgoing" ufw --force default allow outgoing
 
+# Put sshd on $SSH_PORT. Never takes 22 away unless SSH_CLOSE_22=1, and an existing
+# setup that already answers on $SSH_PORT is left alone. Returns 1 if sshd refused it.
+_sshd_port_setup() {
+	local conf=/etc/ssh/sshd_config.d/05-fleet-port.conf ports unit want
+	[[ -d /etc/ssh/sshd_config.d ]] || return 1
+	ports="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' | sort -un | xargs)"
+	if [[ " $ports " == *" $SSH_PORT "* ]]; then
+		[[ "$SSH_CLOSE_22" == 1 && " $ports " == *" 22 "* ]] || return 0
+		# only close 22 from a session that came in on the new port
+		[[ "${SSH_CONNECTION:-}" == *" $SSH_PORT" ]] || { warn "ssh: not connected on $SSH_PORT -- keeping 22"; return 1; }
+		want="Port $SSH_PORT"
+	else
+		want="Port 22"$'\n'"Port $SSH_PORT"
+	fi
+	[[ -f "$conf" ]] && cp -p "$conf" "$conf.prev"
+	printf '# Managed by root-ubuntu.sh (SSH_PORT).\n%s\n' "$want" >"$conf"
+	if ! sshd -t 2>/dev/null; then
+		rm -f "$conf"; [[ -f "$conf.prev" ]] && mv "$conf.prev" "$conf"
+		warn "ssh: sshd rejected port $SSH_PORT -- unchanged"; return 1
+	fi
+	rm -f "$conf.prev"
+	unit=ssh; systemctl is-active --quiet ssh.socket && unit=ssh.socket
+	systemctl daemon-reload && systemctl restart "$unit"
+}
+
 # ssh first -- opening it before enabling is what stops you locking yourself out
 try "ufw allow ${SSH_PORT}/tcp (ssh)" ufw allow "${SSH_PORT}/tcp"
+# 22 stays reachable while sshd is still on it, so this run cannot lock anyone out
+if [[ "$SSH_PORT" != 22 ]]; then
+	if _sshd_port_setup && [[ "$SSH_CLOSE_22" == 1 ]]; then
+		# bbs: something other than sshd (agentbbs) may own 22; leave that open
+		ss -Hltn 'sport = :22' 2>/dev/null | grep -q . \
+			|| try "ufw close 22/tcp" ufw --force delete allow 22/tcp
+	else
+		try "ufw allow 22/tcp (ssh, until SSH_CLOSE_22=1)" ufw allow 22/tcp
+	fi
+fi
 try "ufw allow 80/tcp (http)"         ufw allow 80/tcp
 try "ufw allow 443/tcp (https)"       ufw allow 443/tcp
 # mosh picks a UDP port in this range per session; without it mosh cannot connect
