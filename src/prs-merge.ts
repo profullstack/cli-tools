@@ -544,6 +544,14 @@ async function explainNoChecks(
   | { kind: 'no-ci' | 'skipped' | 'unknown' }
   | { kind: 'parked'; repaired: boolean; silence: string }
 > {
+  // A conflicted PR has no merge ref, and GitHub never starts pull_request
+  // workflows without one. Silence is the conflict, not a dropped event:
+  // close-and-reopen cannot help. Let the DIRTY handling below report it
+  // (2026-12-12: skills#30 was reopened and waited out as "CI never started").
+  if (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY') {
+    return { kind: 'unknown' };
+  }
+
   let ci: Awaited<ReturnType<Gh['pullCi']>>;
   try {
     ci = await gh.pullCi(pr.url, pr.headRefOid);

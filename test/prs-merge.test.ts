@@ -1245,6 +1245,23 @@ describe('a PR with no checks at all', () => {
     expect(summary).toMatchObject({ fixed: 1, merged: 1, skipped: 0 });
   });
 
+  it('reports a conflicted PR with no checks as a conflict, not as CI that never started', async () => {
+    // No merge ref, so GitHub starts no pull_request run; reopening cannot help.
+    const { gh, calls } = stubGh({
+      noPullRuns: true,
+      steps: [{ checks: [], mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }],
+    });
+    const { out, emit } = lines();
+    const summary = await sweep(applyFix(), gh, emit);
+
+    expect(calls.some((c) => c.startsWith('pr close'))).toBe(false);
+    expect(out.some((l) => 'reason' in l && /never started/.test(String(l.reason)))).toBe(false);
+    expect(out.find((l) => l.kind === 'fixme')).toMatchObject({
+      text: expect.stringContaining('conflicts with its base'),
+    });
+    expect(summary).toMatchObject({ merged: 0, fixed: 0, skipped: 1 });
+  });
+
   it('gives up when the reopened PR still starts nothing', async () => {
     const { gh } = stubGh({ noPullRuns: true, steps: [{ checks: [] }] });
     const { out, emit } = lines();
