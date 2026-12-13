@@ -77,6 +77,7 @@ const SUMMARIES: Record<string, string> = {
   scorecard: 'One weekly number for the whole fleet: traffic, channels, posts and ads, week over week',
   shorten: 'Mint a short link on the pit, and follow it from /f/<code>',
   sysupdate: 'Update this box: apt lists, apt packages, snaps',
+  'usage-guard': 'Guard Claude Code and Codex against usage limits: loop-breaker hook, quota status line, burn report, resume',
   'user-export': 'Every user across many databases, as one CSV',
   tcfeed: 'Find repositories worth scanning, scan them, print a shortlist',
   torrent: 'Make a torrent out of a directory, and get it seeded',

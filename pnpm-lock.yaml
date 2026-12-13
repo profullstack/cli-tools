@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@profullstack/ai-providers':
+        specifier: ^0.3.3
+        version: 0.3.3
       '@profullstack/fineprint':
         specifier: ^0.1.1
         version: 0.1.1
@@ -406,6 +409,11 @@ packages:
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
+
+  '@profullstack/ai-providers@0.3.3':
+    resolution: {integrity: sha512-8nams0QzinxZ6vcycOvQXp2h10pVRTj5dk6Z7sX2xY0RdWwwb1KO+7MhqJsW9WRyNNKOApt0lGd+N2FxO+f6MQ==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   '@profullstack/fineprint@0.1.1':
     resolution: {integrity: sha512-yoDURaDZCKoe1Z4rRFPil+fVjG/SAKf27ETQmKbSJPD2Vchz1aPxKP3OiKtsYEjOF9jOoGrrSIAtA73bs8l6VQ==}
@@ -1679,7 +1687,7 @@ snapshots:
     dependencies:
       '@hono/node-server': 2.1.5(hono@4.13.14)
       ajv: 8.20.0
-      ajv-formats: 3.0.1
+      ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
       cross-spawn: 7.0.6
@@ -1700,6 +1708,8 @@ snapshots:
   '@oxc-project/types@0.144.0': {}
 
   '@pinojs/redact@0.4.0': {}
+
+  '@profullstack/ai-providers@0.3.3': {}
 
   '@profullstack/fineprint@0.1.1':
     dependencies:
@@ -1900,8 +1910,8 @@ snapshots:
       mime-types: 3.0.2
       negotiator: 1.1.0
 
-  ajv-formats@3.0.1:
-    dependencies:
+  ajv-formats@3.0.1(ajv@8.20.0):
+    optionalDependencies:
       ajv: 8.20.0
 
   ajv@8.20.0:
