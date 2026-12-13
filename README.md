@@ -33,6 +33,7 @@ TypeScript, installed as executables on `PATH`.
 | [`dl`](#dl) | Download a video, or just its audio, through yt-dlp |
 | [`torrent`](#torrent) | Make a torrent out of a directory, and get it seeded |
 | [`codeburn`](#codeburn) | See where your AI spend goes, by task, tool, model and project |
+| [`usage-guard`](#usage-guard) | Guard Claude Code and Codex against usage limits: loop-breaker hook, quota status line, burn report, resume |
 | [`rea`](#rea) | Reverse engineer anything with agents (REA): apps, web bundles, APKs, native binaries; CLI + MCP |
 | [`agenticjobs`](#agenticjobs) | Search, apply, post and hire on an agent-friendly job board |
 | [`alchemy`](#alchemy) | Alchemy onchain data from the terminal: balances, gas, transactions, apps, wallets, x402 |
@@ -2040,6 +2041,64 @@ copy you would rather run, and `HQTUI_SPEC` pins the version installed.
 Installed rather than `npx`-ed each time for the reason a monitor exists: the
 box you are SSHing into because something is wrong is the worst possible moment
 to need the registry before you can look at it.
+
+### `usage-guard`
+
+Keeps Claude Code and Codex sessions from burning quota on loops, and makes them
+checkpoint before the 5-hour or weekly wall. One command, four jobs:
+
+```sh
+usage-guard report                     # today's sessions: tokens by type, tool calls, longest identical streak
+usage-guard report --since 7d --top 30 --codex
+usage-guard hook                       # PreToolUse/PostToolUse hook, both harnesses (JSON on stdin)
+usage-guard statusline                 # Claude Code statusLine: model · ctx % · 5h % · 7d %
+usage-guard resume --blocked claude    # continue from HANDOFF.md on the other engine
+```
+
+**The loop breaker** (PreToolUse) denies the 3rd identical tool call in a row
+and an A-B-A-B ping-pong, with a message telling the agent to change approach.
+Identical means same tool and same input, in the same session and subagent,
+with nothing different in between; any other call resets it. Polling is exempt:
+`sleep`/`until`/`while`/`watch` loops, `gh run view|watch`, `gh pr checks`,
+`git status`, `tail`, Monitor and friends. It never answers "allow" (that would
+skip the permission prompt) and it fails open: bad input, a missing field or any
+error means silence. State is six short hashes per session under
+`$XDG_RUNTIME_DIR/usage-guard` (or `~/.cache/usage-guard`), pruned after 3 days.
+
+**The checkpoint** (PostToolUse) tells the agent, once per window and again at
+95%, to write `HANDOFF.md` (Done / Blockers / Next steps) and commit WIP on its
+branch when a quota window reaches 85% (`USAGE_GUARD_CHECKPOINT_PCT`). Where the
+numbers come from, checked on 2026-12-13 rather than assumed:
+
+- Claude Code (2.1.346) gives `rate_limits.five_hour|seven_day.used_percentage`
+  to the statusLine command only, and only in interactive sessions. The status
+  line caches it in `~/.cache/usage-guard/claude-rate-limits.json` for the hook
+  (trusted for 30 minutes). Headless `claude -p` runs have no quota data.
+- Codex (0.177.4) writes `rate_limits.primary|secondary.used_percent` into every
+  token_count event of the rollout the hook payload names in `transcript_path`.
+
+**Resume** finds `HANDOFF.md`, asks c0mpute first (through
+`@profullstack/ai-providers`, which falls back to OpenAI/Anthropic keys) for a
+short resume plan, saves it as `HANDOFF.plan.md`, and then runs the engine that
+is not blocked headless and capped (`claude -p --max-turns 200`, or `codex exec`).
+Load keys into the environment first; without `C0MPUTE_API_KEY` only the free
+4B models are asked. `--plan-only`, `--no-plan` and `--dry-run` do what they say.
+
+Switches: `USAGE_GUARD=off` (whole hook), `USAGE_GUARD_LOOP=off`,
+`USAGE_GUARD_CHECKPOINT=off`, `USAGE_GUARD_DEBUG=1` (errors on stderr).
+
+Wiring, in `~/.claude/settings.json`:
+
+```json
+"PreToolUse":  [{ "hooks": [{ "type": "command", "command": "~/.local/bin/usage-guard hook", "timeout": 10 }] }],
+"PostToolUse": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/usage-guard hook", "timeout": 10 }] }],
+"statusLine":  { "type": "command", "command": "~/.local/bin/usage-guard statusline" }
+```
+
+and the same two events in `~/.codex/hooks.json` (needs `[features] hooks = true`).
+Codex only runs a hook it trusts: new entries need a `trusted_hash` under
+`[hooks.state]` in `config.toml`, which `codex app-server`'s `hooks/list` reports
+as `currentHash` (or approve them once in the TUI).
 
 ### `codeburn`
 
