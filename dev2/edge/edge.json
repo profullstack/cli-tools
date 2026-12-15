@@ -59,6 +59,7 @@
     {"hosts": ["opensourcelegends.pwa.pit.world"], "proxy": 3232, "max_body": "64MiB", "gzip": true},
     {"hosts": ["recipepdfs.pwa.pit.world"], "proxy": 3263, "max_body": "64MiB", "gzip": true},
     {"hosts": ["reddttytui.pwa.pit.world"], "proxy": 8821, "max_body": "16MiB", "gzip": true},
+    {"hosts": ["hqdesign.pwa.pit.world"], "proxy": 3394, "max_body": "1MiB", "gzip": true, "//": "hqdesign (profullstack/hqdesign) static site + style gallery: caddy container hqdesign-site, apps/site/deploy.sh"},
     {"hosts": ["hqvm.pwa.pit.world"], "proxy": 3393, "max_body": "1MiB", "gzip": true, "//": "hqvm (profullstack/hqvm) static site + hosted PWA: caddy container hqvm-site, apps/site/deploy.sh"},
     {"hosts": ["ringhuman.pwa.pit.world"], "proxy": 3233, "max_body": "64MiB", "gzip": true},
     {"hosts": ["saasrow.pwa.pit.world"], "proxy": 3276, "upstream_host": "100.115.66.111", "max_body": "64MiB", "gzip": true},
