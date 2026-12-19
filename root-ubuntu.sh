@@ -5372,6 +5372,19 @@ install_ssh_agent() {
 	systemctl --global enable ssh-agent.service >/dev/null 2>&1 \
 		|| warn "could not enable ssh-agent.service globally"
 
+	# openssh 10 (Debian 13, Ubuntu 25.10+) ships its own socket-activated
+	# agent: ssh-agent.socket listens on %t/openssh_agent and starts
+	# "ssh-agent.service" on the first connection. That name is the unit
+	# written above, which does not take the passed socket, so nothing ever
+	# accepts on %t/openssh_agent -- and the session's SSH_AUTH_SOCK points
+	# at it. Every ssh then hangs after "Authentications that can continue",
+	# before it offers a key. Mask the packaged socket: this unit is the agent.
+	if [[ -e /usr/lib/systemd/user/ssh-agent.socket || -e /lib/systemd/user/ssh-agent.socket ]]; then
+		systemctl --global mask ssh-agent.socket >/dev/null 2>&1 \
+			&& note "masked the packaged ssh-agent.socket (it shadows this agent)" \
+			|| warn "could not mask the packaged ssh-agent.socket; ssh may hang on its dead socket"
+	fi
+
 	# The unit sets SSH_AUTH_SOCK for services systemd starts, and a login
 	# shell is not one of those, so the shell has to be told where the socket
 	# is. Debian sources /etc/profile.d/*.sh from bash AND zsh login shells, so
