@@ -1239,6 +1239,14 @@ def cmd_provision(args):
     # sites.d "image_repo" (e.g. ghcr.io/profullstack/c0mpute-web): prebuilt images, never
     # built on this box. The repo's deploy workflow builds and pushes <image_repo>:<sha>.
     if s.get("image_repo"): deploy_env += f"IMAGE_REPO={s['image_repo']}\n"
+    # Pulling an already built image needs less memory than compiling it.
+    # Only lower the gate for explicitly configured prebuilt-only sites.
+    if "prebuilt_min_free_gb" in s:
+        floor = s["prebuilt_min_free_gb"]
+        if not s.get("image_repo") or type(floor) is not int or not 4 <= floor <= 8:
+            raise ValueError("prebuilt_min_free_gb requires image_repo and an integer from 4 to 8")
+        deploy_env += f"PREBUILT_MIN_FREE_GB={floor}\n"
+
     if s.get("remote_build"): deploy_env += f"REMOTE_BUILD={s['remote_build']}\n"
     if s.get("remote_builders"): deploy_env += f"C0MPUTE_BUILDERS={','.join(s['remote_builders'])}\n"
     if s.get("remote_build_fallback"): deploy_env += f"REMOTE_BUILD_FALLBACK={s['remote_build_fallback']}\n"
