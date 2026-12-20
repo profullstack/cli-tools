@@ -295,3 +295,14 @@ the edge is on. `nginx-edge-listen --check` lists anything left.
 **Cloudflare.** One `real_ip_header` per level: `conf.d/cloudflare-realip.conf`'s
 `CF-Connecting-IP` line is commented out. No dev2 name was proxied by Cloudflare on
 2026-10-19; one that is would log Cloudflare's edge address again.
+
+## Prebuilt-only site memory allowance
+
+For a site with an `image_repo` that deploys only a commit-tagged CI image,
+`prebuilt_min_free_gb` can set the deploy gate's free-memory floor to an integer
+from 4 to 8 GiB. Local builds and sites without this option retain the existing
+default. The gate still limits concurrent deployments, and the normal health
+check and rollback remain in effect. Ensure the CI image exists before
+provisioning a site into prebuilt mode; a missing image must never trigger a
+local build. Apply the generated configuration through the standard
+`dev2-site provision <site>` on the authorized provisioner.
