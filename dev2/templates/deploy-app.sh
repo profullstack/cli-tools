@@ -39,8 +39,18 @@ fi
 # that lands with many others queues for a slot instead of building with all of them.
 # No gate installed, a --status call, or already inside the gate: carry on as before.
 if [ -z "${DEPLOY_GATED:-}" ] && [ "${1:-}" != --status ]; then
+  gate_args=()
+  deploy_config="$(dirname "$(readlink -f "$0")")/deploy.env"
+  # Prebuilt-only deploys never compile on this box. Keep the regular 8 GB
+  # requirement for local builds and the default for all existing sites.
+  if grep -q '^IMAGE_REPO=.' "$deploy_config" 2>/dev/null; then
+    floor=$(sed -n 's/^PREBUILT_MIN_FREE_GB=//p' "$deploy_config")
+    if [[ "$floor" =~ ^[4-8]$ ]]; then
+      gate_args+=(--min-free-gb "$floor")
+    fi
+  fi
   for gate in /usr/local/bin/deploy-gate "$HOME/.local/bin/deploy-gate"; do
-    [ -x "$gate" ] && exec "$gate" --name "$(basename "$(dirname "$(readlink -f "$0")")")" -- "$0" "$@"
+    [ -x "$gate" ] && exec "$gate" --name "$(basename "$(dirname "$(readlink -f "$0")")")" "${gate_args[@]}" -- "$0" "$@"
   done
 fi
 

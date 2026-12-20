@@ -25,5 +25,8 @@
   "VALUESERP_API_KEY",
   "WORKERS_AI_TOKEN",
   "WORKER_TICK_MS"
- ]
+ ],
+ "image_repo": "ghcr.io/profullstack/outreachgraph-web",
+ "image_note": "GitHub Actions publishes a full-commit-tagged image; dev2 only pulls it. Apply via dev2-site provision after the first image is published.",
+ "prebuilt_min_free_gb": 4
 }
