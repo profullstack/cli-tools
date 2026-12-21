@@ -79,6 +79,9 @@ def spec(path=SPEC):
     if len(hosts) != len(set(hosts)):
         die("edge.json: a host is listed twice")
     for site in s["sites"]:
+        for prefix, app in site.get("app_paths", {}).items():
+            if "proxy" not in site or not re.fullmatch(r"/[a-z0-9_-]+/\*", prefix) or not re.fullmatch(r"[0-9a-f]{20}", app):
+                die(f"edge.json: {site['hosts']} app_paths wants {{'/name/*': '<20 hex app id>'}} on a proxy site")
         kinds = [k for k in ("proxy", "root", "redirect") if k in site]
         if len(kinds) != 1:
             die(f"edge.json: {site['hosts']} needs exactly one of proxy, root, redirect")
@@ -259,6 +262,10 @@ def caddy_site(site, s):
                 "\t\t}",
             ]
         lines.append("\t}")
+    # A c0mpute app under a path of a site the gateway serves: the gateway answers an app at
+    # /a/<app id>/ on any host, so one rewrite puts it under the site's own name.
+    for prefix, app in sorted(site.get("app_paths", {}).items()):
+        lines.append(f"\trewrite {prefix} /a/{app}{{uri}}")
     if "proxy" in site and site.get("retry"):
         # While the app restarts (a deploy), hold the request and keep dialing instead of
         # answering 502: webhooks that drive live calls (Telnyx) must not fail mid-call.
