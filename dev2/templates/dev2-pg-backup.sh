@@ -19,8 +19,14 @@
 # a restart from zero. Scoping agreed with the session that owns those
 # databases; do not widen the exclusions without asking it.
 #
-# RETENTION on this box is 7 days for the frequent dumps (~700 MB a run) and
-# 2 days for the daily fulls. Seven fulls of the bulk databases was ~300 GB and
+# RETENTION on this box is 7 days for the frequent dumps and 2 days for the
+# daily fulls. A frequent run was ~700 MB when this was written and ~8 GB by
+# 2026-12-22, so every frequent run first thins its own history: dumps older
+# than THIN_AFTER_DAYS keep one a day per database. That used to be a separate
+# 05:50 cron, which let ~40 GB pile up between runs; on 2026-12-22 the 16:00 run
+# left 5 GB free, the disk hit zero and the shared Postgres crash-looped for 18
+# minutes. A frequent run is also skipped below FREQUENT_MIN_FREE_GB, because a
+# full disk costs more than one missed recovery point. Seven fulls of the bulk databases was ~300 GB and
 # took dev2's root disk to 94% (2026-10-14), so the fulls now live off-box: the
 # seed box's pull-dev2-backups.sh takes them too and keeps 7 days of both. The
 # script still warns when the backup directory passes BACKUP_WARN_GB, rather
@@ -52,6 +58,8 @@ UNPOLICIED_WARN_GB=${UNPOLICIED_WARN_GB:-5}
 # floor; make it by dropping that database's older fulls (never the newest), and
 # skip the dump if that is still not enough.
 FULL_MIN_FREE_GB=${FULL_MIN_FREE_GB:-40}
+THIN_AFTER_DAYS=${THIN_AFTER_DAYS:-2}
+FREQUENT_MIN_FREE_GB=${FREQUENT_MIN_FREE_GB:-15}
 
 mkdir -p "$OUT"
 stamp=$(date -u +%Y%m%d-%H%M%S)
@@ -95,6 +103,35 @@ exclusions_for() {
 # Databases big enough that a full copy belongs in the daily job, not the
 # 4-hourly one.
 is_bulk() { [ -n "$(exclusions_for "$1")" ]; }
+
+# thin_frequent: of the frequent dumps older than THIN_AFTER_DAYS, keep the
+# first of each day per database and delete the rest. Fulls are never touched.
+thin_frequent() {
+  local cutoff f db day ts key n=0 freed=0
+  local -A kept=()
+  cutoff=$(date -u -d "-${THIN_AFTER_DAYS} days" +%Y%m%d%H%M%S)
+  while IFS= read -r f; do
+    [[ $f =~ ^(.+)-([0-9]{8})-([0-9]{6})\.dump$ ]] || continue
+    db=${BASH_REMATCH[1]}; day=${BASH_REMATCH[2]}; ts=$day${BASH_REMATCH[3]}
+    [[ $ts > $cutoff ]] && continue
+    key="$db|$day"
+    if [ -z "${kept[$key]:-}" ]; then kept[$key]=1; continue; fi
+    freed=$(( freed + $(stat -c %s "$OUT/$f" 2>/dev/null || echo 0) )); n=$((n+1))
+    rm -f -- "$OUT/$f"
+  done < <(ls -1 "$OUT" | grep -v -- '-full-' | LC_ALL=C sort)
+  [ "$n" -gt 0 ] && say "thinned $n dumps older than ${THIN_AFTER_DAYS}d to one a day per database, $(( freed / 1073741824 ))GB"
+  return 0
+}
+[ "${DEV2_PG_BACKUP_LIB:-}" = 1 ] && return 0
+
+if [ "$MODE" = frequent ]; then
+  thin_frequent
+  avail_gb=$(df --block-size=1G --output=avail "$OUT" | tail -1 | tr -d ' ')
+  if [ "${avail_gb:-0}" -lt "$FREQUENT_MIN_FREE_GB" ]; then
+    alert "skipping this frequent run: ${avail_gb}GB free on $OUT, floor is ${FREQUENT_MIN_FREE_GB}GB"
+    exit 1
+  fi
+fi
 
 dbs=$(psql_q "select datname from pg_database where not datistemplate and datallowconn order by datname")
 [ -n "$dbs" ] || { alert "cannot list databases — postgres unreachable"; exit 1; }

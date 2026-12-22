@@ -3,8 +3,9 @@
 #
 # frequent (every 4h): everything that cannot be re-derived. Full dumps of the
 #   small databases; the bulk catalogue tables are excluded from nichedb and
-#   rssamplifier because they are re-importable from public sources. Measured
-#   at ~700 MB and ~50 seconds per run, so four-hourly is cheap.
+#   rssamplifier because they are re-importable from public sources. ~8 GB and
+#   ~11 minutes per run (2026-12-22). Each run first thins dumps older than two
+#   days to one a day per database, and is skipped under 15 GB free.
 #
 # full (daily): the complete copies including those bulk tables, kept 2 days
 #   here; the seed box pulls them and holds 7 days.
