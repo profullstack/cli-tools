@@ -1887,6 +1887,8 @@ def cmd_backup_install(args):
     log("Installing dev2-pg-backup.sh + cron")
     ssh_put(tmpl("dev2-pg-backup.sh"), "/usr/local/bin/dev2-pg-backup.sh", "0755")
     ssh_put(tmpl("dev2-pg-backup.cron"), "/etc/cron.d/dev2-pg-backup", "0644")
+    # The frequent run thins its own history now; drop the hand-placed daily thin job.
+    ssh("root", "rm -f /etc/cron.d/dev2-pg-thin /usr/local/bin/dev2-pg-thin.sh")
     ssh("root", "bash -n /usr/local/bin/dev2-pg-backup.sh && grep -c supabase-db /usr/local/bin/dev2-pg-backup.sh >/dev/null")
     note("installed; runs frequent at 0 */4 and full at 05:20 UTC")
     if getattr(args, "run", False):
