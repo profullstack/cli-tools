@@ -31,7 +31,7 @@ runuser -u c0mpute -- $E ollama create $NINE -f /home/c0mpute/nine.Modelfile >/d
 for m in $NINE; do curl -s -o /dev/null http://127.0.0.1:11434/api/generate -d "{\"model\":\"$m\",\"prompt\":\"hi\",\"stream\":false,\"options\":{\"num_predict\":1}}"; done
 if [ "$1" != "--restart-ollama" ] || ! pgrep -u c0mpute -f "c0mpute worker" >/dev/null; then
 pkill -u c0mpute -f "c0mpute worker" || true; sleep 2
-runuser -u c0mpute -- env HOME=/home/c0mpute PATH=/home/c0mpute/bin:/usr/local/bin:/usr/bin:/bin C0MPUTE_NAME=profullstack C0MPUTE_REF=profullstack C0MPUTE_INFERENCE_AUTO=0 C0MPUTE_INFERENCE_URL=http://127.0.0.1:11434 C0MPUTE_STORAGE_MIN_FREE_GB=4 nohup /home/c0mpute/bin/c0mpute worker start --roles inference,music,diffusion,tts --no-storage --no-hosting >> /home/c0mpute/worker.log 2>&1 &
+runuser -u c0mpute -- env HOME=/home/c0mpute PATH=/home/c0mpute/bin:/usr/local/bin:/usr/bin:/bin C0MPUTE_NAME="$(cat /home/c0mpute/.c0mpute/name 2>/dev/null || echo profullstack)" C0MPUTE_REF=profullstack C0MPUTE_INFERENCE_AUTO=0 C0MPUTE_INFERENCE_URL=http://127.0.0.1:11434 C0MPUTE_STORAGE_MIN_FREE_GB=4 nohup /home/c0mpute/bin/c0mpute worker start --roles inference,music,diffusion,tts --no-storage --no-hosting >> /home/c0mpute/worker.log 2>&1 &
 fi
 echo "== $(date -u +%FT%TZ) gpu worker started (inference via ollama, 9B only, qwen2.5:7b off)"
 START_GPU
