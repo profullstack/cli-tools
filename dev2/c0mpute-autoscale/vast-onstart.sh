@@ -9,6 +9,12 @@ if [ -n "$C0MPUTE_IDENTITY_KEY_B64" ] && [ ! -s /home/c0mpute/.config/c0mpute/id
   umask 077; echo "$C0MPUTE_IDENTITY_KEY_B64" | base64 -d > /home/c0mpute/.config/c0mpute/identity.key
   chown -R c0mpute:c0mpute /home/c0mpute/.config; chmod 600 /home/c0mpute/.config/c0mpute/identity.key
 fi
+# The account link (account.json from `c0mpute node link`, not secret), so a replacement box
+# keeps taking fleet commands without being linked again ([node.rent] account_file).
+if [ -n "$C0MPUTE_ACCOUNT_JSON_B64" ] && [ ! -s /home/c0mpute/.config/c0mpute/account.json ]; then
+  echo "$C0MPUTE_ACCOUNT_JSON_B64" | base64 -d > /home/c0mpute/.config/c0mpute/account.json
+  chown c0mpute:c0mpute /home/c0mpute/.config/c0mpute/account.json; chmod 644 /home/c0mpute/.config/c0mpute/account.json
+fi
 cat > /root/c0mpute/start-gpu.sh <<'START_GPU'
 #!/bin/bash
 # c0mpute GPU worker + Ollama (CUDA) on the rented Vast 3060. Re-run safely; called from onstart.
