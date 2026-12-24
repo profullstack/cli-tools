@@ -7,6 +7,7 @@ dev2-edge: pit.world and the Moshpit names on Caddy, every other dev2 site on ng
                                            any site whose status changed rolls the whole box back
     dev2-edge reload --yes                 Caddyfile only (validate as caddy, backup, reload; no sweeps):
                                            for edge.json changes that only touch Caddy sites, e.g. upstream_host
+                                           (not static_cache: its nginx server has to exist first, use apply)
     dev2-edge route on|off                 point the routed names at Caddy (on) or back at nginx (off),
                                            one nginx reload, no other change: the fast way back
     dev2-edge rollback [TARBALL]           restore /etc/nginx from the apply's backup, stop Caddy
@@ -82,9 +83,25 @@ def spec(path=SPEC):
         for prefix, app in site.get("app_paths", {}).items():
             if "proxy" not in site or not re.fullmatch(r"/[a-z0-9_-]+(/\*)?", prefix) or not re.fullmatch(r"[0-9a-f]{20}", app):
                 die(f"edge.json: {site['hosts']} app_paths wants {{'/name/*' or '/name': '<20 hex app id>'}} on a proxy site")
+        sc = site.get("static_cache")
+        if sc is not None:
+            if "proxy" not in site or site.get("retry") or site.get("upstream_host"):
+                die(f"edge.json: {site['hosts']} static_cache wants a plain proxy site (no retry, no upstream_host)")
+            if any(h.startswith("*.") for h in site["hosts"]):
+                die(f"edge.json: {site['hosts']} static_cache wants exact hosts")
+            if not isinstance(sc, dict) or not isinstance(sc.get("port"), int) or set(sc) - {"port", "backup", "//"}:
+                die(f"edge.json: {site['hosts']} static_cache wants {{'port': <loopback port>, 'backup': '<tailscale ip>:<port>' (optional)}}")
+            b = sc.get("backup")
+            if b is not None and not (re.fullmatch(r"[0-9.]+:[0-9]{2,5}", b) and UPSTREAM_HOST_RE.match(b.split(":")[0])
+                                      and not b.startswith("127.")):
+                die(f"edge.json: {site['hosts']} static_cache backup {b!r} must be <Tailscale 100.64.0.0/10 address>:<port>")
         kinds = [k for k in ("proxy", "root", "redirect") if k in site]
         if len(kinds) != 1:
             die(f"edge.json: {site['hosts']} needs exactly one of proxy, root, redirect")
+    ports = [site["static_cache"]["port"] for site in s["sites"] if site.get("static_cache")]
+    taken = set(s["ports"].values()) | {int(site["proxy"]) for site in s["sites"] if "proxy" in site and not site.get("upstream_host")}
+    if len(ports) != len(set(ports)) or set(ports) & taken:
+        die("edge.json: every static_cache port must be its own, and not a port another site or the edge uses")
     return s
 
 
@@ -213,6 +230,77 @@ server {{
 """
 
 
+STATIC_CACHE_CONF = "etc/nginx/conf.d/dev2-edge-static-cache.conf"
+STATIC_CACHE_DIR = "/var/lib/nginx/dev2-edge-static-cache"
+
+
+def render_static_cache(s):
+    """nginx as a cache between Caddy and the c0mpute gateway, for static sites (edge.json static_cache).
+
+    Measured 2026-12-24 on tavi.pit.world: dev2's gateway took 215 ms for every page, from a worker that
+    also does storage, apps and crawl, topped out near 30 requests a second and stalled for 6 s under
+    40 concurrent requests. A site the gateway is the only copy of is also down whenever that worker is."""
+    sites = [site for site in s["sites"] if site.get("static_cache")]
+    if not sites:
+        return None
+    out = [HEADER + f"""# Static sites served through a cache (edge.json static_cache). Caddy still terminates TLS and
+# sends everything but a site's app_paths here; this answers from the cache and asks the
+# gateway only when a page is older than the gateway's own Cache-Control allows (one
+# request per page, the rest wait or get the previous copy). When the gateway errors or
+# times out the previous copy is served, for up to 7 days, so a worker restart is not an
+# outage. A hosting site is static: the query string is not part of the key, so random
+# queries cannot be used to get past the cache. X-Edge-Cache says what happened.
+proxy_cache_path {STATIC_CACHE_DIR} levels=1:2 keys_zone=dev2_edge_static:16m max_size=1g inactive=7d use_temp_path=off;
+"""]
+    for site in sites:
+        sc = site["static_cache"]
+        name = "dev2_edge_static_" + re.sub(r"[^a-z0-9]", "_", site["hosts"][0])
+        backup = f"    server {sc['backup']} backup;\n" if sc.get("backup") else ""
+        out.append(f"""
+# {", ".join(site["hosts"])}
+upstream {name} {{
+    server {upstream(site)} max_fails=3 fail_timeout=10s;
+{backup}    keepalive 16;
+}}
+
+server {{
+    listen 127.0.0.1:{sc['port']};
+    server_name {" ".join(site["hosts"])};
+    access_log off;
+
+    location / {{
+        proxy_pass http://{name};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        # One stored copy per page: Caddy compresses on the way out (gzip in edge.json).
+        proxy_set_header Accept-Encoding "";
+
+        proxy_cache dev2_edge_static;
+        proxy_cache_key $host$uri;
+        # Only when the gateway sends no Cache-Control of its own.
+        proxy_cache_valid 200 301 302 60s;
+        proxy_cache_valid 404 10s;
+        proxy_cache_lock on;
+        proxy_cache_lock_age 15s;
+        proxy_cache_lock_timeout 15s;
+        proxy_cache_use_stale error timeout invalid_header updating http_500 http_502 http_503 http_504;
+        proxy_cache_background_update on;
+        proxy_cache_revalidate on;
+
+        proxy_connect_timeout 2s;
+        proxy_send_timeout 10s;
+        proxy_read_timeout 20s;
+        proxy_next_upstream error timeout invalid_header http_502 http_503 http_504;
+        proxy_next_upstream_tries 2;
+
+        add_header X-Edge-Cache $upstream_cache_status always;
+    }}
+}}
+""")
+    return "".join(out)
+
+
 def render_realip(s):
     return HEADER + f"""# Every https server listens on 127.0.0.1:{s['ports']['nginx']} behind the edge stream proxy,
 # which sends the visitor's address in a PROXY protocol header. Without these two lines
@@ -273,6 +361,15 @@ def caddy_site(site, s):
                   "\t\tstream_close_delay 1h", f"\t\tlb_try_duration {site['retry']}", "\t\tlb_try_interval 250ms", "\t}"]
     elif "proxy" in site and site.get("upstream_host"):
         lines.append(f"\timport edge_proxy_host {upstream(site)}")
+    elif "proxy" in site and site.get("static_cache"):
+        # The site's pages go through the nginx cache (render_static_cache); its apps, already
+        # rewritten to /a/<app id>/ above, are not static and keep going straight to the gateway.
+        cache = int(site["static_cache"]["port"])
+        if site.get("app_paths"):
+            lines += ["\t@edge_apps path /a/*", "\thandle @edge_apps {", f"\t\timport edge_proxy {int(site['proxy'])}", "\t}",
+                      "\thandle {", f"\t\timport edge_proxy {cache}", "\t}"]
+        else:
+            lines.append(f"\timport edge_proxy {cache}")
     elif "proxy" in site:
         lines.append(f"\timport edge_proxy {int(site['proxy'])}")
     elif "root" in site:
@@ -357,6 +454,9 @@ def render(out, s, on=True):
     if c0http:
         files["etc/nginx/conf.d/c0mpute-edge-http.conf"] = c0http
         files[f"{TLD_MAP_DIR}/iana-tlds.stream.map"] = render_tld_map(f"127.0.0.1:{s['ports']['nginx']}")
+    static = render_static_cache(s)
+    if static:
+        files[STATIC_CACHE_CONF] = static
     for u in UNITS:
         with open(os.path.join(EDGE, "systemd", u)) as f:
             files[f"etc/systemd/system/{u}"] = f.read()
