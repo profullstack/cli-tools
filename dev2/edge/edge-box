@@ -33,6 +33,8 @@ STREAM_CONF = f"{STREAM_DIR}/dev2-edge.conf"
 C0MPUTE_HTTP = "etc/nginx/conf.d/c0mpute-edge-http.conf"
 # The real-TLD map the stream map includes, then the :80 server: installed before the stream map.
 C0MPUTE_FILES = ["etc/nginx/dev2-edge/iana-tlds.stream.map", C0MPUTE_HTTP]
+# The cache servers Caddy proxies static sites to (edge.json static_cache): on nginx before Caddy points at them.
+STATIC_CACHE = "etc/nginx/conf.d/dev2-edge-static-cache.conf"
 REALIP_CONF = "/etc/nginx/conf.d/00-edge-realip.conf"
 CF_CONF = "/etc/nginx/conf.d/cloudflare-realip.conf"
 DROPIN = "/etc/systemd/system/nginx.service.d/dev2-edge.conf"
@@ -280,6 +282,15 @@ def apply(bundle):
             raise RuntimeError("libnginx-mod-stream is installed but /etc/nginx/modules-enabled loads no ngx_stream_module")
         run("nginx -t -q", capture=True)
 
+        # The static cache servers before the Caddyfile that proxies to them.
+        if os.path.exists(f"{bundle}/root/{STATIC_CACHE}"):
+            install_files(bundle, [STATIC_CACHE])
+            run("nginx -t -q", capture=True)
+            if edge_on:
+                run("systemctl reload nginx")
+                time.sleep(2)
+            say("static cache servers installed (edge.json static_cache)")
+
         install_caddy(bundle, spec)
         install_files(bundle, ["etc/caddy/Caddyfile", "etc/caddy/edge-cert-sources"]
                       + [f"usr/local/sbin/{x}" for x in ("nginx-edge-listen", "caddy-edge-certs", "edge-sweep", "edge-box")]
@@ -296,6 +307,10 @@ def apply(bundle):
             "if systemctl is-active --quiet caddy.service; then systemctl reload caddy.service; else systemctl restart caddy.service; fi")
         time.sleep(2)
         run("systemctl is-active --quiet caddy.service")
+        # No site uses the cache any more: Caddy has stopped proxying to it, so it can go.
+        if not os.path.exists(f"{bundle}/root/{STATIC_CACHE}") and os.path.exists("/" + STATIC_CACHE):
+            os.remove("/" + STATIC_CACHE)
+            say("static cache servers removed (no static_cache site left)")
         checked, bad = caddy_check(bundle, spec, base)
         if bad:
             raise RuntimeError("Caddy answers differently from nginx, before any traffic moved: " + json.dumps(bad))
@@ -359,16 +374,20 @@ def new_sites(spec):
 
 def restore_live(tgz):
     """Undo a failed re-apply on a live edge: the Caddyfile, cert sources and stream map from the backup."""
-    keep = {"etc/caddy/Caddyfile", "etc/caddy/edge-cert-sources", "etc/nginx/stream-enabled/dev2-edge.conf", C0MPUTE_HTTP}
+    keep = {"etc/caddy/Caddyfile", "etc/caddy/edge-cert-sources", "etc/nginx/stream-enabled/dev2-edge.conf", C0MPUTE_HTTP, STATIC_CACHE}
     with tarfile.open(tgz) as tf:
         members = [m for m in tf.getmembers() if m.name in keep]
         tf.extractall("/", members=members, **({"filter": "fully_trusted"} if hasattr(tarfile, "data_filter") else {}))
     # Not in the backup means this run added it: take it away again.
     if C0MPUTE_HTTP not in {m.name for m in members} and os.path.exists("/" + C0MPUTE_HTTP):
         os.remove("/" + C0MPUTE_HTTP)
+    # Caddy back on its old upstreams before the cache servers this run added go away.
+    run("if systemctl is-active --quiet caddy.service; then systemctl reload caddy.service; else systemctl restart caddy.service; fi")
+    time.sleep(2)
+    if STATIC_CACHE not in {m.name for m in members} and os.path.exists("/" + STATIC_CACHE):
+        os.remove("/" + STATIC_CACHE)
     run("nginx -t -q", capture=True)
     run("systemctl reload nginx")
-    run("if systemctl is-active --quiet caddy.service; then systemctl reload caddy.service; else systemctl restart caddy.service; fi")
     time.sleep(2)
     say("restored: " + ", ".join(sorted(m.name for m in members)) + f"; caddy {run(['systemctl', 'is-active', 'caddy'], check=False, capture=True).stdout.strip()}")
 

@@ -187,6 +187,7 @@ describe('dev2-edge render', () => {
       expect(caddy).toContain(head);
       const block = caddy.slice(caddy.indexOf(head), caddy.indexOf('\n}\n', caddy.indexOf(head)));
       if (site.proxy && site.retry) expect(block).toContain(`reverse_proxy 127.0.0.1:${site.proxy}`);
+      else if (site.proxy && site.upstream_host) expect(block).toContain(`import edge_proxy_host ${site.upstream_host}:${site.proxy}`);
       else if (site.proxy) expect(block).toContain(`import edge_proxy ${site.proxy}`);
       if (site.root) expect(block).toContain(`root * ${site.root}`);
       if (site.redirect) expect(block).toContain(`redir ${site.redirect} 301`);
@@ -215,7 +216,7 @@ describe('dev2-edge render', () => {
     expect(stream).toMatch(/\n\s+advis0r\.pwa\.pit\.world\s+127\.0\.0\.1:8453;/);
     expect(stream).toMatch(/\n\s+saasrow-supabase\.pwa\.pit\.world\s+127\.0\.0\.1:8453;/);
     const route = caddy.slice(caddy.indexOf('https://saasrow.pwa.pit.world {'));
-    expect(route).toContain('import edge_proxy 3276');
+    expect(route).toContain('import edge_proxy_host 100.115.66.111:3276');
     // One single-label wildcard certificate covers every pwa host, so no host may nest deeper.
     const hosts = [...caddy.matchAll(/^https:\/\/(\S+\.pwa\.pit\.world) \{/gm)].map((m) => m[1]!);
     expect(hosts.length).toBeGreaterThan(20);
@@ -240,6 +241,67 @@ describe('dev2-edge render', () => {
     expect(sources).toContain('/etc/letsencrypt/live/pit.world fullchain.pem privkey.pem pit.world');
     expect(sources).toContain('/etc/nginx/pit-proxy-certs');
     expect(sources).toContain('/etc/ssl/moshpit');
+  });
+
+  it('puts a static site behind the nginx cache and keeps its apps on the gateway', () => {
+    const { d, caddy } = render();
+    const site = SPEC.sites.find((x: any) => x.hosts[0] === 'tavi.pit.world');
+    expect(site.static_cache.port).toBe(7790);
+    const block = caddy.slice(caddy.indexOf('https://tavi.pit.world {'), caddy.indexOf('\n}\n', caddy.indexOf('https://tavi.pit.world {')));
+    // Apps (rewritten to /a/<id>/ first) go straight to the gateway; everything else to the cache.
+    expect(block).toMatch(/rewrite \/mcp \/a\/[0-9a-f]{20}\{uri\}\n\t@edge_apps path \/a\/\*\n\thandle @edge_apps \{\n\t\timport edge_proxy 7777\n\t\}\n\thandle \{\n\t\timport edge_proxy 7790\n\t\}/);
+    const conf = readFileSync(join(d, 'root/etc/nginx/conf.d/dev2-edge-static-cache.conf'), 'utf8');
+    expect(conf).toContain('listen 127.0.0.1:7790;');
+    expect(conf).toMatch(/upstream dev2_edge_static_tavi_pit_world \{\n    server 127\.0\.0\.1:7777 [^\n]+\n    server 100\.116\.140\.122:7777 backup;/);
+    expect(conf).toContain('proxy_cache_key $host$uri;');
+    expect(conf).toMatch(/proxy_cache_use_stale error timeout [^;]*updating[^;]*http_502[^;]*;/);
+    expect(conf).toContain('proxy_cache_lock on;');
+    expect(conf).toContain('proxy_cache_background_update on;');
+    expect((conf.match(/proxy_cache_path /g) || []).length).toBe(1);
+    // Never a public listener: only Caddy reaches it.
+    expect(conf).not.toMatch(/listen (?!127\.0\.0\.1:)/);
+  });
+
+  it('refuses a static_cache that could not work', () => {
+    const bad = (edit: (site: any) => void) => {
+      const d = tmp();
+      const s = JSON.parse(JSON.stringify(SPEC));
+      edit(s.sites.find((x: any) => x.hosts[0] === 'tavi.pit.world'));
+      const lib = join(d, 'edge.json');
+      writeFileSync(lib, JSON.stringify(s));
+      return py(['-c', `import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("dev2_edge", ${JSON.stringify(CLI)})
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dev2_edge", l)); l.exec_module(m)
+m.spec(${JSON.stringify(lib)})`]);
+    };
+    expect(bad(() => {}).status).toBe(0);
+    for (const edit of [
+      (x: any) => { x.static_cache.port = 7777; },                       // the gateway's own port
+      (x: any) => { x.static_cache.port = 8453; },                       // Caddy's
+      (x: any) => { x.static_cache.backup = '8.8.8.8:7777'; },           // not on the tailnet
+      (x: any) => { x.static_cache.backup = '127.0.0.1:7777'; },         // not a second box
+      (x: any) => { x.retry = '20s'; },
+      (x: any) => { x.static_cache = { port: '7790' }; },
+    ]) {
+      const r = bad(edit);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('static_cache');
+    }
+  });
+
+  it('writes no cache file when no site asks for one', () => {
+    const d = tmp();
+    const s = JSON.parse(JSON.stringify(SPEC));
+    for (const x of s.sites) delete x.static_cache;
+    const lib = join(d, 'edge.json');
+    writeFileSync(lib, JSON.stringify(s));
+    const r = py(['-c', `import importlib.machinery, importlib.util, sys
+l = importlib.machinery.SourceFileLoader("dev2_edge", ${JSON.stringify(CLI)})
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dev2_edge", l)); l.exec_module(m)
+print("\\n".join(m.render(${JSON.stringify(join(d, 'out'))}, m.spec(${JSON.stringify(lib)}))))`]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain('static-cache');
+    expect(r.stdout).toContain('etc/caddy/Caddyfile');
   });
 
   it('the Caddyfile adapts, when a caddy binary is on PATH', () => {
