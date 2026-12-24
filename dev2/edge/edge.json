@@ -64,6 +64,7 @@
     {"hosts": ["reddttytui.pwa.pit.world"], "proxy": 8821, "max_body": "16MiB", "gzip": true},
     {"hosts": ["hqdesign.pwa.pit.world"], "proxy": 3394, "max_body": "1MiB", "gzip": true, "//": "hqdesign (profullstack/hqdesign) static site + style gallery: caddy container hqdesign-site, apps/site/deploy.sh"},
     {"hosts": ["hqvm.pwa.pit.world"], "proxy": 3393, "max_body": "1MiB", "gzip": true, "//": "hqvm (profullstack/hqvm) static site + hosted PWA: caddy container hqvm-site, apps/site/deploy.sh"},
+    {"hosts": ["fleet.pwa.pit.world"], "proxy": 7777, "max_body": "1MiB", "gzip": true, "//": "c0mpute Fleet (c0mpute git c0mpute-fleet) c0mpute hosting site 914184007185185fe976, served by the gateway as a custom domain (TXT _c0mpute-hosting.fleet.pwa.pit.world). Published by inference.vienna user service fleet-publish. Static only: the app talks to c0mpute.com itself."},
     {"hosts": ["infraaudit.pwa.pit.world"], "proxy": 7777, "max_body": "32MiB", "gzip": true, "//": "InfraAudit staging: c0mpute app infraudit-staging f35e3b67c497ad431084, served by the gateway as a custom domain (TXT _c0mpute-app.infraaudit.pwa.pit.world). 32MiB because evidence attachments are up to 20 MiB."},
     {"hosts": ["ringhuman.pwa.pit.world"], "proxy": 3233, "max_body": "64MiB", "gzip": true},
     {"hosts": ["saasrow.pwa.pit.world"], "proxy": 3276, "upstream_host": "100.115.66.111", "max_body": "64MiB", "gzip": true},
