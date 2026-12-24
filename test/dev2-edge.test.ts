@@ -249,13 +249,19 @@ describe('dev2-edge render', () => {
     expect(site.static_cache.port).toBe(7790);
     const block = caddy.slice(caddy.indexOf('https://tavi.pit.world {'), caddy.indexOf('\n}\n', caddy.indexOf('https://tavi.pit.world {')));
     // Apps (rewritten to /a/<id>/ first) go straight to the gateway; everything else to the cache.
-    expect(block).toMatch(/rewrite \/mcp \/a\/[0-9a-f]{20}\{uri\}\n\t@edge_apps path \/a\/\*\n\thandle @edge_apps \{\n\t\timport edge_proxy 7777\n\t\}\n\thandle \{\n\t\timport edge_proxy 7790\n\t\}/);
+    expect(block).toMatch(/rewrite \/mcp \/a\/[0-9a-f]{20}\{uri\}\n\trequest_header -X-Edge-Refresh\n\t@edge_apps path \/a\/\*\n\thandle @edge_apps \{\n\t\timport edge_proxy 7777\n\t\}\n\thandle \{\n\t\timport edge_proxy 7790\n\t\}/);
     const conf = readFileSync(join(d, 'root/etc/nginx/conf.d/dev2-edge-static-cache.conf'), 'utf8');
     expect(conf).toContain('listen 127.0.0.1:7790;');
     expect(conf).toMatch(/upstream dev2_edge_static_tavi_pit_world \{\n    server 127\.0\.0\.1:7777 [^\n]+\n    server 100\.116\.140\.122:7777 backup;/);
     expect(conf).toContain('proxy_cache_key $host$uri;');
     expect(conf).toMatch(/proxy_cache_use_stale error timeout [^;]*updating[^;]*http_502[^;]*;/);
     expect(conf).toContain('proxy_cache_lock on;');
+    // Every file turns over within a minute, whatever max-age the gateway sends, and only a
+    // request on the loopback port can force a refresh: Caddy strips the header from visitors.
+    expect(conf).toContain('proxy_ignore_headers Cache-Control Expires;');
+    expect(conf).toContain('proxy_cache_valid 200 301 302 60s;');
+    expect(conf).toContain('proxy_cache_bypass $http_x_edge_refresh;');
+    expect(block).toContain('request_header -X-Edge-Refresh');
     expect(conf).toContain('proxy_cache_background_update on;');
     expect((conf.match(/proxy_cache_path /g) || []).length).toBe(1);
     // Never a public listener: only Caddy reaches it.

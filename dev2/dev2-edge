@@ -245,8 +245,8 @@ def render_static_cache(s):
         return None
     out = [HEADER + f"""# Static sites served through a cache (edge.json static_cache). Caddy still terminates TLS and
 # sends everything but a site's app_paths here; this answers from the cache and asks the
-# gateway only when a page is older than the gateway's own Cache-Control allows (one
-# request per page, the rest wait or get the previous copy). When the gateway errors or
+# gateway only when its copy of a file is older than 60 s (one request per file, the
+# rest wait or get the previous copy). When the gateway errors or
 # times out the previous copy is served, for up to 7 days, so a worker restart is not an
 # outage. A hosting site is static: the query string is not part of the key, so random
 # queries cannot be used to get past the cache. X-Edge-Cache says what happened.
@@ -278,9 +278,15 @@ server {{
 
         proxy_cache dev2_edge_static;
         proxy_cache_key $host$uri;
-        # Only when the gateway sends no Cache-Control of its own.
+        # A copy is good for 60 s whatever the gateway says. It sends max-age=3600 for everything
+        # but pages, and an hour-old install.sh next to a new SHA256SUMS breaks an install: every
+        # file of a release has to turn over together. Visitors still get the gateway's header.
+        proxy_ignore_headers Cache-Control Expires;
         proxy_cache_valid 200 301 302 60s;
         proxy_cache_valid 404 10s;
+        # A release replaces its files at once: a request on this port with X-Edge-Refresh fetches
+        # the file again and stores it. Caddy drops that header from visitors' requests.
+        proxy_cache_bypass $http_x_edge_refresh;
         proxy_cache_lock on;
         proxy_cache_lock_age 15s;
         proxy_cache_lock_timeout 15s;
@@ -365,6 +371,8 @@ def caddy_site(site, s):
         # The site's pages go through the nginx cache (render_static_cache); its apps, already
         # rewritten to /a/<app id>/ above, are not static and keep going straight to the gateway.
         cache = int(site["static_cache"]["port"])
+        # Only a release, on the cache's own port, may make it fetch a file again.
+        lines.append("\trequest_header -X-Edge-Refresh")
         if site.get("app_paths"):
             lines += ["\t@edge_apps path /a/*", "\thandle @edge_apps {", f"\t\timport edge_proxy {int(site['proxy'])}", "\t}",
                       "\thandle {", f"\t\timport edge_proxy {cache}", "\t}"]
