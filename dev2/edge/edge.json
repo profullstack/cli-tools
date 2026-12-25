@@ -70,6 +70,7 @@
     {"hosts": ["ringhuman.pwa.pit.world"], "proxy": 3233, "max_body": "64MiB", "gzip": true},
     {"hosts": ["saasrow.pwa.pit.world"], "proxy": 3276, "upstream_host": "100.115.66.111", "max_body": "64MiB", "gzip": true},
     {"hosts": ["submitfleet.pwa.pit.world"], "proxy": 3380, "max_body": "8MiB", "gzip": true},
+    {"hosts": ["submit.fleet.pit.world"], "redirect": "https://submitfleet.pwa.pit.world{uri}", "//": "Moshpit name submit.fleet, the short way in to SubmitFleet. A redirect: passkeys and OAuth are bound to the pwa host. Cert: pit-proxy-cert."},
     {"hosts": ["sysops.pwa.pit.world"], "proxy": 3330, "max_body": "1MiB", "gzip": true},
     {"hosts": ["tleehealth.pwa.pit.world"], "proxy": 3295, "max_body": "25MiB", "gzip": true},
     {"hosts": ["tsbb.pwa.pit.world"], "proxy": 3255, "max_body": "64MiB", "gzip": true},
