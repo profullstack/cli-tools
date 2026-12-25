@@ -145,6 +145,9 @@ for db in $dbs; do
     # The daily job only exists to capture the bulk tables the frequent job
     # skips. Databases with no exclusions are already complete every 4 hours.
     is_bulk "$db" || continue
+    # The whole bulk databases go straight to inference.vienna every week
+    # (fleet-db-backup weekly). A copy here cost 90 GB of the disk they live on.
+    [ "${BULK_FULL_HERE:-0}" = 1 ] || { say "skip $db full: kept on inference.vienna (fleet-db-backup weekly)"; continue; }
     make_room_for_full "$db" "$size_gb" || { rc=1; continue; }
     f="$OUT/${db}-full-${stamp}.dump"
     args=()
@@ -184,6 +187,7 @@ for c in $(docker ps --format '{{.Names}}' | grep -E -- '-supabase-db$' | sort);
   size_gb=$(docker exec -i "$c" psql -U supabase_admin -h localhost -d postgres -X -At -c "select (pg_database_size('postgres')/1024/1024/1024)::int" 2>/dev/null)
   if [ "$MODE" = full ]; then
     [ "${size_gb:-0}" -ge "$UNPOLICIED_WARN_GB" ] || continue
+    [ "${BULK_FULL_HERE:-0}" = 1 ] || { [ "$name" = bittorrented-com-supabase ] && { say "skip $name full: kept on inference.vienna"; continue; }; }
     make_room_for_full "$name" "$size_gb" || { rc=1; continue; }
     f="$OUT/${name}-full-${stamp}.dump"
   else
