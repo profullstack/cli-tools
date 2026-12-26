@@ -141,7 +141,8 @@ async function main(argv: readonly string[]): Promise<number> {
 
 if (isMain(import.meta.url)) {
   main(process.argv.slice(2))
-    .then((code) => process.exit(code))
+    // A pipe holds 64 KB at most: leaving before it is drained cuts long output short.
+    .then((code) => process.stdout.write('', () => process.exit(code)))
     .catch((error: Error) => {
       console.error(error instanceof UsageError ? error.message : `scorecard: ${error.message}`);
       process.exit(1);

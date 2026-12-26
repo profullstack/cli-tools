@@ -332,7 +332,8 @@ async function main(): Promise<number> {
 }
 
 if (isMain(import.meta.url)) {
-  main().then((code) => process.exit(code)).catch((error: unknown) => {
+  main()// A pipe holds 64 KB at most: leaving before it is drained cuts long output short.
+    .then((code) => process.stdout.write('', () => process.exit(code))).catch((error: unknown) => {
     process.stderr.write(`agent-mail-poll: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
   });
