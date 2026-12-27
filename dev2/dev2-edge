@@ -95,6 +95,10 @@ def spec(path=SPEC):
             if b is not None and not (re.fullmatch(r"[0-9.]+:[0-9]{2,5}", b) and UPSTREAM_HOST_RE.match(b.split(":")[0])
                                       and not b.startswith("127.")):
                 die(f"edge.json: {site['hosts']} static_cache backup {b!r} must be <Tailscale 100.64.0.0/10 address>:<port>")
+        for prefix, pport in site.get("proxy_paths", {}).items():
+            if "proxy" not in site or site.get("retry") or site.get("upstream_host") \
+               or not re.fullmatch(r"/[a-z0-9_-]+", prefix) or not (isinstance(pport, int) and 1 <= pport <= 65535):
+                die(f"edge.json: {site['hosts']} proxy_paths wants {{'/name': <loopback port>}} on a plain proxy site (no retry, no upstream_host)")
         kinds = [k for k in ("proxy", "root", "redirect") if k in site]
         if len(kinds) != 1:
             die(f"edge.json: {site['hosts']} needs exactly one of proxy, root, redirect")
@@ -338,6 +342,18 @@ def upstream(site):
     return f"{host}:{int(site['proxy'])}"
 
 
+def proxy_path_handles(pp):
+    """Caddy `handle` blocks for edge.json proxy_paths ({'/name': <loopback port>}): a dev2-local
+    app mounted under a path of a bigger site (a branded tsbb board at tavi.pit.world/bbs). Dynamic,
+    so each goes straight to its own app, never the static cache. Matches the prefix and everything
+    under it; the caller adds a catch-all handle for the rest of the site."""
+    out = []
+    for i, (prefix, pport) in enumerate(sorted(pp.items())):
+        out += [f"\t@pp{i} path {prefix} {prefix}/*", f"\thandle @pp{i} {{",
+                f"\t\timport edge_proxy {int(pport)}", "\t}"]
+    return out
+
+
 def caddy_site(site, s):
     tls = "edge_tls_moshpit" if site.get("moshpit") else "edge_tls"
     lines = [", ".join(f"https://{h}" for h in site["hosts"]) + " {", f"\timport {tls}"]
@@ -373,13 +389,21 @@ def caddy_site(site, s):
         cache = int(site["static_cache"]["port"])
         # Only a release, on the cache's own port, may make it fetch a file again.
         lines.append("\trequest_header -X-Edge-Refresh")
-        if site.get("app_paths"):
-            lines += ["\t@edge_apps path /a/*", "\thandle @edge_apps {", f"\t\timport edge_proxy {int(site['proxy'])}", "\t}",
-                      "\thandle {", f"\t\timport edge_proxy {cache}", "\t}"]
+        pp = site.get("proxy_paths") or {}
+        if site.get("app_paths") or pp:
+            lines += proxy_path_handles(pp)
+            if site.get("app_paths"):
+                lines += ["\t@edge_apps path /a/*", "\thandle @edge_apps {", f"\t\timport edge_proxy {int(site['proxy'])}", "\t}"]
+            lines += ["\thandle {", f"\t\timport edge_proxy {cache}", "\t}"]
         else:
             lines.append(f"\timport edge_proxy {cache}")
     elif "proxy" in site:
-        lines.append(f"\timport edge_proxy {int(site['proxy'])}")
+        pp = site.get("proxy_paths") or {}
+        if pp:
+            # A dev2-local app under a path alongside the site's own upstream (no cache here).
+            lines += proxy_path_handles(pp) + ["\thandle {", f"\t\timport edge_proxy {int(site['proxy'])}", "\t}"]
+        else:
+            lines.append(f"\timport edge_proxy {int(site['proxy'])}")
     elif "root" in site:
         lines += [f"\troot * {site['root']}", "\tfile_server"]
     else:
