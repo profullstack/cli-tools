@@ -248,8 +248,9 @@ describe('dev2-edge render', () => {
     const site = SPEC.sites.find((x: any) => x.hosts[0] === 'tavi.pit.world');
     expect(site.static_cache.port).toBe(7790);
     const block = caddy.slice(caddy.indexOf('https://tavi.pit.world {'), caddy.indexOf('\n}\n', caddy.indexOf('https://tavi.pit.world {')));
-    // Apps (rewritten to /a/<id>/ first) go straight to the gateway; everything else to the cache.
-    expect(block).toMatch(/rewrite \/mcp \/a\/[0-9a-f]{20}\{uri\}\n\trequest_header -X-Edge-Refresh\n\t@edge_apps path \/a\/\*\n\thandle @edge_apps \{\n\t\timport edge_proxy 7777\n\t\}\n\thandle \{\n\t\timport edge_proxy 7790\n\t\}/);
+    // A dev2-local app under a path (proxy_paths, e.g. the /bbs board) comes first, then the
+    // gateway apps (rewritten to /a/<id>/), then everything else to the cache.
+    expect(block).toMatch(/rewrite \/mcp \/a\/[0-9a-f]{20}\{uri\}\n\trequest_header -X-Edge-Refresh\n\t@pp0 path \/bbs \/bbs\/\*\n\thandle @pp0 \{\n\t\timport edge_proxy 3351\n\t\}\n\t@edge_apps path \/a\/\*\n\thandle @edge_apps \{\n\t\timport edge_proxy 7777\n\t\}\n\thandle \{\n\t\timport edge_proxy 7790\n\t\}/);
     const conf = readFileSync(join(d, 'root/etc/nginx/conf.d/dev2-edge-static-cache.conf'), 'utf8');
     expect(conf).toContain('listen 127.0.0.1:7790;');
     expect(conf).toMatch(/upstream dev2_edge_static_tavi_pit_world \{\n    server 127\.0\.0\.1:7777 [^\n]+\n    server 100\.116\.140\.122:7777 backup;/);
