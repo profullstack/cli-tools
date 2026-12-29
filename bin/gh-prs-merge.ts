@@ -118,6 +118,13 @@ Fixing (--fix):
     files, and left alone. Resolving a conflict in code means choosing
     between two authors' intent. A check
     that ran and failed is a result, not an obstacle.
+
+Checks GitHub refused to start:
+  A job GitHub never started ("your account is locked due to a billing issue")
+  is red with nothing tested. Such a PR merges when its head commit carries a
+  green "local-gate" commit status and every other check is green: run the
+  repo's checks here with  gh-local-gate -- <the gate>  and sweep again. A
+  check that ran and failed is never stood in for.
 `;
 
 async function main(argv: string[]): Promise<number> {

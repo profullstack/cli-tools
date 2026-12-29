@@ -36,7 +36,15 @@ export interface Summary {
 
 export type Line =
   | { kind: 'mode'; text: string }
-  | { kind: 'ready'; url: string; title: string; checks: number; noCi?: boolean }
+  | {
+    kind: 'ready';
+    url: string;
+    title: string;
+    checks: number;
+    noCi?: boolean;
+    /** Checks GitHub refused to start, stood in for by a green {@link LOCAL_GATE}. */
+    localGate?: string[];
+  }
   | { kind: 'merged'; url: string }
   | { kind: 'readied'; url: string; title: string }
   | { kind: 'would-ready'; url: string; title: string }
@@ -73,6 +81,34 @@ const isBad = (check: Check): boolean =>
   check.bucket !== 'pass' && check.bucket !== 'skipping';
 
 const isPending = (check: Check): boolean => check.bucket === 'pending';
+
+/**
+ * The commit status a gate run on our own hardware posts on the head commit:
+ * `gh api repos/O/R/statuses/SHA -f state=success -f context=local-gate`.
+ *
+ * It exists for one case. When GitHub refuses to start a job (2026-11-14 and
+ * again 2026-12-29: "your account is locked due to a billing issue") the check
+ * is red and nothing was tested, and a repo cannot fix that from its side. The
+ * same steps run on a box of ours are the test that did not happen. Posting a
+ * status needs push access, which is the trust a same-repo PR already has.
+ */
+export const LOCAL_GATE = 'local-gate';
+
+/**
+ * The checks to judge when GitHub refused to start some of them: the rest, when
+ * a green local gate stands in for every refused one, else null.
+ *
+ * Only a refusal is stood in for. A check that ran and failed, is pending or
+ * was cancelled is still that, gate or no gate, so one of those beside the
+ * refused ones leaves the PR where it was.
+ */
+export function standIn(checks: Check[], refusedNames: readonly string[]): Check[] | null {
+  const refused = new Set(refusedNames);
+  if (refused.size === 0) return null;
+  if (!checks.some((c) => c.name === LOCAL_GATE && c.bucket === 'pass')) return null;
+  const rest = checks.filter((c) => !refused.has(c.name));
+  return rest.some(isBad) ? null : rest;
+}
 
 /**
  * Aggregate states in which GitHub will accept a squash merge.
@@ -273,12 +309,25 @@ export async function sweep(
       options.trustForksFrom,
     );
 
+    let localGate: string[] | undefined;
     if (reason && checks.some((c) => c.bucket === 'fail')) {
       const refused = await gh.refusedToStart(pr.url, checks);
       if (refused) {
-        reason += ` — GitHub never started ${refused.names.join(', ')}, so nothing was ` +
-          `tested: "${refused.message}" (account billing, not the code; run the gate ` +
-          'locally and merge by hand)';
+        const rest = standIn(checks, refused.names);
+        // Judged again on what did run: a conflict or a draft is still one.
+        const again = rest
+          ? reasonNotMergeable(pr, rest, options.allowNoChecks || noCi, options.trustForksFrom)
+          : null;
+        if (rest && again === '') {
+          reason = '';
+          checks = rest;
+          localGate = refused.names;
+        } else {
+          reason += ` — GitHub never started ${refused.names.join(', ')}, so nothing was ` +
+            `tested: "${refused.message}" (account billing, not the code; run the gate ` +
+            `locally so it posts a green "${LOCAL_GATE}" status on this commit and this ` +
+            'merges, or merge by hand)';
+        }
       }
     }
 
@@ -294,6 +343,7 @@ export async function sweep(
       title: pr.title,
       checks: checks.length,
       ...(noCi && checks.length === 0 ? { noCi: true } : {}),
+      ...(localGate ? { localGate } : {}),
     });
     summary.ready += 1;
 
@@ -849,6 +899,10 @@ export function render(line: Line): string {
     case 'mode':
       return line.text;
     case 'ready':
+      if (line.localGate) {
+        return `READY ${line.url} — ${line.checks} checks green, the ${LOCAL_GATE} among them; ` +
+          `GitHub never started ${line.localGate.join(', ')} — ${line.title}`;
+      }
       return line.noCi
         ? `READY ${line.url} — no CI runs on pull requests in this repo; GitHub reports it clean — ${line.title}`
         : `READY ${line.url} — ${line.checks} checks green — ${line.title}`;

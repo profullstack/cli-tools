@@ -33,7 +33,7 @@ function fakeApi(initial: Array<Record<string, unknown>>) {
 
 describe('forwardemail', () => {
   it('splits an address and refuses a non-address', () => {
-    expect(splitAddress('Submit@C0upons.com')).toEqual({ name: 'submit', domain: 'c0upons.pwa.pit.world' });
+    expect(splitAddress('Submit@C0upons.com')).toEqual({ name: 'submit', domain: 'c0upons.com' });
     expect(() => splitAddress('submit')).toThrow(ForwardEmailError);
   });
 

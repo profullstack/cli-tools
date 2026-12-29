@@ -21,6 +21,7 @@ import {
   nextWakeMs,
   reasonNotMergeable,
   render,
+  standIn,
   sweep,
   type Line,
   type MergeOptions,
@@ -1359,6 +1360,89 @@ describe('checks GitHub never started', () => {
     expect(text).toContain('checks not green: test=fail — GitHub never started test');
     expect(text).toContain('recent account payments have failed');
     expect(text).toContain('not the code');
+  });
+
+  describe('with a gate run on our own box', () => {
+    const GATE = { name: 'local-gate', bucket: 'pass' as const };
+    const SCAN = 'https://github.com/acme/repo/actions/runs/39262578126/job/118093807962';
+    const sweepWith = async (
+      checks: { name: string; bucket: string; link?: string }[],
+      annotations: string[] = [BILLING],
+    ) => {
+      const { gh, calls } = stubGh({
+        steps: [{ mergeStateStatus: 'UNSTABLE', checks }],
+        annotations,
+      });
+      const lines: Line[] = [];
+      const summary = await sweep(baseOptions({ apply: true }), gh, (l) => lines.push(l));
+      return { summary, calls, text: lines.map(render).join('\n') };
+    };
+
+    it('merges when every refused check has a green local gate beside it', async () => {
+      const { summary, calls, text } = await sweepWith([
+        { name: 'test', bucket: 'fail', link: JOB },
+        { name: 'scan', bucket: 'fail', link: SCAN },
+        GATE,
+      ]);
+      expect(summary.merged).toBe(1);
+      expect(summary.skipped).toBe(0);
+      expect(text).toContain(
+        'READY https://github.com/acme/repo/pull/1 — 1 checks green, the local-gate among them; GitHub never started test, scan',
+      );
+      expect(text).toContain('MERGED');
+      expect(calls.some((c) => c.startsWith('pr merge'))).toBe(true);
+    });
+
+    it('does not let the gate stand in for a check that ran and failed', async () => {
+      // The annotation is a real failure's, so nothing was refused.
+      const { summary, text } = await sweepWith(
+        [{ name: 'test', bucket: 'fail', link: JOB }, GATE],
+        ['Process completed with exit code 1.'],
+      );
+      expect(summary.merged).toBe(0);
+      expect(text).toContain('checks not green: test=fail');
+      expect(text).not.toContain('never started');
+    });
+
+    it('needs the gate to be green, and to be there', async () => {
+      const red = await sweepWith([
+        { name: 'test', bucket: 'fail', link: JOB },
+        { name: 'local-gate', bucket: 'fail' },
+      ]);
+      expect(red.summary.merged).toBe(0);
+      const none = await sweepWith([{ name: 'test', bucket: 'fail', link: JOB }]);
+      expect(none.summary.merged).toBe(0);
+      expect(none.text).toContain('posts a green "local-gate" status on this commit');
+    });
+
+    it('leaves a PR with a pending check beside the refused one where it was', () => {
+      const refused = [{ name: 'test', bucket: 'fail' as const }];
+      expect(standIn([...refused, GATE], ['test'])).toEqual([GATE]);
+      expect(standIn([...refused, GATE, { name: 'build', bucket: 'pending' }], ['test'])).toBeNull();
+      expect(standIn([...refused, GATE, { name: 'lint', bucket: 'fail' }], ['test'])).toBeNull();
+      expect(standIn([...refused, GATE], [])).toBeNull();
+      expect(standIn(refused, ['test'])).toBeNull();
+    });
+
+    it('still refuses a draft', async () => {
+      const { gh } = stubGh({
+        steps: [
+          {
+            isDraft: true,
+            mergeStateStatus: 'UNSTABLE',
+            checks: [{ name: 'test', bucket: 'fail', link: JOB }, GATE],
+          },
+        ],
+        annotations: [BILLING],
+      });
+      const lines: Line[] = [];
+      const summary = await sweep(
+        baseOptions({ apply: true, readyDrafts: false }),
+        gh,
+        (l) => lines.push(l),
+      );
+      expect(summary.merged).toBe(0);
+    });
   });
 
   it('leaves a real failure as a plain failure', async () => {
