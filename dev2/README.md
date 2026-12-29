@@ -242,6 +242,33 @@ deploy-poll.sh --dry-run   what one pass would deploy
 
 Logs: `~/.local/state/deploy-poll/poll.log` and `<site>.log`.
 
+## Every repo on c0mpute git as well: `c0mpute-git-mirror.sh`
+
+GitHub is where the repos were; c0mpute git is where they also live now, so
+nothing we build depends on GitHub staying usable. `dev2/c0mpute-git-mirror.sh`
+(cron on dev2, every 10 minutes, as `anthony`) lists the org's repos from the
+GitHub API and, for each one whose default branch tip it has not pushed yet,
+fetches that branch and its tags into a bare cache and pushes them to
+`c0mpute://<dev2's key>/<repo>`. Public repos are public there; private repos stay
+private (end-to-end encrypted; the identity password comes from the logicsrc vault
+`c0mpute-dm--prod` at run time). Names are lowercased with `.` and `_` turned into
+`-` (`ugig.net` is `ugig-net`).
+
+It never forces a push, never deploys or runs CI from a mirror push, and leaves
+alone: repos over 1 GiB, empty repos, and repos already on c0mpute git that it did
+not put there (Tavi apps and other c0mpute-first repos are pushed from their own
+checkouts).
+
+```
+c0mpute-git-mirror.sh --status    repo, c0mpute name, visibility, commit, current|behind|...
+c0mpute-git-mirror.sh --dry-run   what one pass would push
+c0mpute-git-mirror.sh <repo>...   one pass for just these repos
+```
+
+Clone from c0mpute git: `c0mpute git clone c0mpute://<key>/<repo>` (any repo), or
+`git clone https://gateway.c0mpute.com/git/<key>/<repo>.git` (public repos).
+Log: `~/.local/state/c0mpute-git-mirror/mirror.log`; one state file per repo beside it.
+
 
 ## The edge: pit.world on Caddy, everything else on nginx (`dev2-edge`)
 
