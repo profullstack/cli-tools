@@ -8,6 +8,7 @@ TypeScript, installed as executables on `PATH`.
 | [`cli-tools`](#install) | The dispatcher: list, update, link, and the pit aliases |
 | [`gh-prs`](#gh-prs) | List every open PR across the owners you name |
 | [`gh-prs-merge`](#gh-prs-merge) | Squash-merge the PRs that are genuinely ready |
+| [`gh-local-gate`](#gh-local-gate) | Run a repo's checks here and post the result on the commit, for when GitHub will not run them |
 | [`gh-prs-fix-all`](#gh-prs-fix-all) | Fix the open threatcrush-scan PRs that are broken because of us |
 | [`tcfeed`](#tcfeed) | Find repositories worth scanning, scan them, print a shortlist |
 | [`domainjson`](#domainjson) | whois-style, JSON-first name lookup |
@@ -522,6 +523,30 @@ gh-prs --users octocat
 gh-prs --orgs profullstack --users octocat --limit 50
 gh-prs --orgs profullstack --no-links          # plain text, for piping
 ```
+
+### `gh-local-gate`
+
+Runs a repository's checks on this machine and posts the result on the head
+commit as a GitHub commit status named `local-gate`.
+
+```sh
+gh-local-gate -- scripts/ci-local.sh     # success or failure lands on HEAD
+gh-local-gate -- pnpm test
+```
+
+It exists for one situation: GitHub refusing to start a workflow. Twice the
+whole org's Actions jobs have failed before their first step with "The job was
+not started because your account is locked due to a billing issue". The checks
+on a pull request are then red, nothing was tested, and no push changes that.
+The same steps run here are the test that did not happen.
+
+`gh-prs-merge --apply` merges a PR in that state when its head commit has a
+green `local-gate` status and every check that did run is green. It never
+stands in for a check that ran and failed.
+
+It refuses to run with uncommitted changes (the gate would test something
+other than the commit) or before the commit is on GitHub, and it exits with
+the gate's own code.
 
 ### `gh-prs-merge`
 
