@@ -14,6 +14,9 @@
 #   c0mpute-git-mirror.sh [repo ...]   one pass: push what changed (cron: every 10 minutes)
 #   c0mpute-git-mirror.sh --dry-run    print what one pass would push
 #   c0mpute-git-mirror.sh --status     one line per repo: c0mpute name, commit, state
+#   c0mpute-git-mirror.sh --verify     read every pushed repo back from the network
+#                                      and name the ones that do not answer with
+#                                      the commit that was pushed (exit 1 if any)
 #
 # Left alone on purpose:
 #   - a repo already on c0mpute git that this script did not put there. Tavi apps
@@ -31,12 +34,17 @@
 # is read from the logicsrc vault at run time (C0GIT_PW_VAULT / C0GIT_PW_KEY).
 # Without it private repos are skipped and logged; public ones still go.
 #
+# A gateway accepting a push is not proof that the network kept it: run --verify
+# (cron: hourly) to read every repo back. A repo that does not answer is marked
+# unreadable and pushed again on the following passes until it does.
+#
 # State: ~/.local/state/c0mpute-git-mirror/repos/<owner>__<repo>.tsv and
 # mirror.log beside that directory.
 #
 set -uo pipefail
 # cron starts with PATH=/usr/bin:/bin, where gh, c0mpute and logicsrc are not.
-export PATH="$HOME/.local/bin:$HOME/.c0mpute/bin:$HOME/.local/share/mise/shims:/usr/local/bin:$PATH"
+# git-remote-c0mpute (for `git ls-remote c0mpute`) lives in the c0mpute git bin dir.
+export PATH="$HOME/.local/bin:$HOME/.c0mpute/bin:$HOME/.local/share/c0mpute/git/bin:$HOME/.local/share/mise/shims:/usr/local/bin:$PATH"
 
 OWNERS=${C0GIT_OWNERS:-profullstack}
 STATE_DIR=${C0GIT_STATE_DIR:-$HOME/.local/state/c0mpute-git-mirror}
@@ -48,6 +56,7 @@ PW_VAULT=${C0GIT_PW_VAULT:-profullstack c0mpute-dm prod}
 PW_KEY=${C0GIT_PW_KEY:-C0MPUTE_DM_PASSWORD_DEV2}
 C0MPUTE=${C0MPUTE_BIN:-c0mpute}
 GH=${GH_BIN:-gh}
+GATEWAY=${C0GIT_GATEWAY:-https://gateway.c0mpute.com}
 mkdir -p "$STATE_DIR/repos" "$CACHE_DIR"
 
 mode=run
@@ -56,8 +65,9 @@ for a in "$@"; do
   case "$a" in
     --dry-run) mode=dry ;;
     --status) mode=status ;;
+    --verify) mode=verify ;;
     -h|--help) sed -n '3,/^[^#]/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*) echo "usage: c0mpute-git-mirror.sh [--dry-run|--status] [repo ...]" >&2; exit 2 ;;
+    -*) echo "usage: c0mpute-git-mirror.sh [--dry-run|--status|--verify] [repo ...]" >&2; exit 2 ;;
     *) only+=("$a") ;;
   esac
 done
@@ -169,11 +179,64 @@ mirror_one() { # owner name vis branch oid
     record "$id" "$cname" "$(cut -f2 "$STATE_DIR/repos/$id.tsv" 2>/dev/null)" diverged
     log "$owner/$name: $def was rewritten on GitHub; not forced"
     return 1
+  elif grep -qiE 'current version unavailable|no holders' <<<"$out"; then
+    record "$id" "$cname" "" unreadable
+    log "$owner/$name: no node holds $cname right now, so the gateway cannot take a push; retried next pass"
+    return 1
   else
     log "$owner/$name: push failed: $(grep -vE 'tracing initialised' <<<"$out" | tail -2 | tr '\n' ' ' | cut -c1-300)"
     return 1
   fi
 }
+
+# --verify: a push the gateway accepted is not yet a repo anyone can read. Ask
+# the network for each pushed branch and compare it with what was pushed: public
+# repos over the gateway's plain HTTPS, private ones through the remote helper.
+verify_one() { # state file
+  local f=$1 id owner name cname sha dir def got
+  id=$(basename "$f" .tsv); owner=${id%%__*}; name=${id#*__}
+  IFS=$'\t' read -r cname sha _ st < "$f"
+  [ "$st" = ok ] && [ -n "$sha" ] || return 0
+  dir="$CACHE_DIR/$owner/$name.git"
+  def=$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null) || { echo "$owner/$name: no cache to verify from"; return 1; }
+  if [ "$(git -C "$dir" config --get c0mpute.public 2>/dev/null)" = true ]; then
+    got=$(timeout 90 git ls-remote "$GATEWAY/git/$(key)/$cname.git" "refs/heads/$def" 2>/dev/null | cut -f1)
+  else
+    got=$(cd "$dir" && C0MPUTE_DM_PASSWORD="$PW" timeout 90 git ls-remote c0mpute "refs/heads/$def" 2>/dev/null | cut -f1)
+  fi
+  [ "$got" = "$sha" ] && return 0
+  echo "$owner/$name ($cname): pushed ${sha:0:8}, network answers ${got:-nothing}"
+  # Forget the commit so the next pass pushes again. While no node holds the repo
+  # the gateway refuses that push too ("current version unavailable"); it goes
+  # through once a holder is back.
+  record "$id" "$cname" "" unreadable
+  log "$owner/$name: unreadable on the network (pushed ${sha:0:8}, got ${got:-nothing}); will push again"
+  return 1
+}
+if [ "$mode" = verify ]; then
+  load_password; key >/dev/null; KEY=$(key)
+  running=0 good=0 bad=0
+  for f in "$STATE_DIR"/repos/*.tsv; do
+    [ -e "$f" ] || continue
+    if [ ${#only[@]} -gt 0 ]; then
+      n=$(basename "$f" .tsv); n=${n#*__}; hit=0
+      for o in "${only[@]}"; do [ "$o" = "$n" ] && hit=1; done
+      [ $hit = 1 ] || continue
+    fi
+    verify_one "$f" &
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then
+      if wait -n; then good=$((good + 1)); else bad=$((bad + 1)); fi
+      running=$((running - 1))
+    fi
+  done
+  while [ "$running" -gt 0 ]; do
+    if wait -n; then good=$((good + 1)); else bad=$((bad + 1)); fi
+    running=$((running - 1))
+  done
+  echo "$good readable at the pushed commit, $bad not"
+  [ "$bad" -eq 0 ]; exit
+fi
 
 # The GraphQL API now and then answers a page with an HTML error; ask again
 # rather than lose the pass.
