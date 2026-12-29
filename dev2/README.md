@@ -262,8 +262,14 @@ checkouts).
 ```
 c0mpute-git-mirror.sh --status    repo, c0mpute name, visibility, commit, current|behind|...
 c0mpute-git-mirror.sh --dry-run   what one pass would push
+c0mpute-git-mirror.sh --verify    read every pushed repo back; unreadable ones are pushed again
 c0mpute-git-mirror.sh <repo>...   one pass for just these repos
 ```
+
+A push the gateway accepted is not proof the network kept it: on the first full
+run about one repo in fourteen ended with no holder and could not be read (or
+pushed to) until one came back. `--verify` (cron, hourly) finds those and marks
+them `unreadable`, and the next passes push them again.
 
 Clone from c0mpute git: `c0mpute git clone c0mpute://<key>/<repo>` (any repo), or
 `git clone https://gateway.c0mpute.com/git/<key>/<repo>.git` (public repos).
