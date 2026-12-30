@@ -10,5 +10,5 @@ run = [
   "pnpm install --frozen-lockfile --ignore-scripts",
   "pnpm lint",
   "NODE_OPTIONS=--max-old-space-size=3072 pnpm tsc --noEmit",
-  "REDIS_URL=redis://localhost:6379 SUPABASE_URL=https://test.supabase.co SUPABASE_SERVICE_ROLE_KEY=test pnpm test --testTimeout 60000 --hookTimeout 60000",
+  "REDIS_URL=redis://localhost:6379 SUPABASE_URL=https://test.supabase.co SUPABASE_SERVICE_ROLE_KEY=test pnpm exec vitest run --testTimeout 60000 --hookTimeout 60000",
 ]
