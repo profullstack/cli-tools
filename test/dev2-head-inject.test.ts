@@ -80,7 +80,7 @@ print(m.render_tag(m.sanitize_tag({"tag": "meta", "name": "p:domain_verify", "co
 print(m.render_tag(m.sanitize_tag({"tag": "link", "rel": "ME", "href": "https://ok.test/@a", "type": "text/html"})))`.replace('sys.argv[1]', JSON.stringify(JSON.stringify(refused))));
     expect(r.status, r.stderr).toBe(0);
     const [nulls, meta, link] = r.stdout.trim().split('\n');
-    expect(JSON.parse(nulls)).toEqual(refused.map(() => null));
+    expect(JSON.parse(nulls ?? '')).toEqual(refused.map(() => null));
     expect(meta).toBe('<meta name="p:domain_verify" content="abc_DEF-123=">');
     expect(link).toBe('<link rel="me" href="https://ok.test/@a" type="text/html">');
   });
