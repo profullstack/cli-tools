@@ -20,6 +20,10 @@
 #   deploy-poll.sh --dry-run  print what it would deploy
 #   deploy-poll.sh --status   one line per polled site
 #
+# A site whose REPO is a path under ~/.cache/c0mpute-git-mirror deploys what
+# c0mpute git holds (c0mpute-git-sync keeps that bare repo; deploy-from-c0mpute
+# switches a site to it). Nothing of such a deploy asks GitHub.
+#
 # What it leaves alone, and says so in --status:
 #   - a site whose containers are not running. Stopped stacks on this box are
 #     stopped on purpose, and a deploy would start one.
@@ -82,8 +86,10 @@ private_list() {
   cat "$cache" 2>/dev/null
 }
 
-# git@github.com-alias:owner/name.git | https://github.com/owner/name.git -> owner/name
-slug_of() { sed -E 's#^(git@[^:]+:|https://github\.com/)##; s#\.git$##' <<<"$1"; }
+# git@github.com-alias:owner/name.git | https://github.com/owner/name.git | the bare
+# repo c0mpute-git-sync keeps -> owner/name
+HUB=${C0GIT_CACHE_DIR:-$HOME/.cache/c0mpute-git-mirror}
+slug_of() { sed -E "s#^(git@[^:]+:|https://github\\.com/|$HUB/)##; s#\\.git\$##" <<<"$1"; }
 
 private=$(private_list)
 [ -n "$private" ] || { log "no private repo list (gh failed and no cache); nothing polled"; exit 1; }
@@ -105,14 +111,15 @@ actions_deploying() { # owner/name sha
 }
 
 # Why this site is not deployed right now, or nothing.
-hold_reason() { # site slug tip env
+hold_reason() { # site slug tip env repo
   local image
   stack_running "$1" || { echo "stopped, left alone"; return; }
   image=$(sed -nE 's/^IMAGE_REPO=["'\'']?([^"'\'']*)["'\'']?$/\1/p' "$4" | tail -1)
   if [ -n "$image" ] && ! docker image inspect "$image:$3" >/dev/null 2>&1; then
     echo "needs image $image:${3:0:8}"; return
   fi
-  if ! grep -qxiF "$2" <<<"$private" && actions_deploying "$2" "$3"; then
+  # A site fed from c0mpute git is ours alone to deploy; GitHub only has a copy.
+  if [[ $5 != "$HUB"/* ]] && ! grep -qxiF "$2" <<<"$private" && actions_deploying "$2" "$3"; then
     echo "left to GitHub Actions"; return
   fi
 }
@@ -138,7 +145,7 @@ for env in "$WWW"/*/deploy.env; do
     [ -n "$tip" ] && [ "$tip" != "$deployed" ] && s=behind
     [ -n "$tip" ] && [ "$tip" = "$failed" ] && s="failed (waiting for a new commit)"
     if [ "$s" = behind ]; then
-      why=$(hold_reason "$site" "$slug" "$tip" "$env")
+      why=$(hold_reason "$site" "$slug" "$tip" "$env" "$repo")
       [ -n "$why" ] && s="behind ($why)"
     fi
     printf '%-36s %-8.8s %-8.8s %s\n' "$site" "$deployed" "$tip" "$s"
@@ -148,7 +155,7 @@ for env in "$WWW"/*/deploy.env; do
   if [ -z "$tip" ]; then log "$site: ls-remote $slug failed"; continue; fi
   [ "$tip" = "$deployed" ] && continue
   [ "$tip" = "$failed" ] && continue
-  why=$(hold_reason "$site" "$slug" "$tip" "$env")
+  why=$(hold_reason "$site" "$slug" "$tip" "$env" "$repo")
   if [ -n "$why" ]; then
     [ "$mode" = dry ] && echo "would hold $site $slug ${deployed:0:8} -> ${tip:0:8}: $why"
     continue

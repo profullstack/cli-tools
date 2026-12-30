@@ -1,0 +1,11 @@
+[ci]
+image = "oven/bun:1"
+timeout_secs = 2400
+memory_mb = 6144
+[ci.jobs.check]
+run = [
+  "apt-get update -qq && apt-get install -y -qq git ffmpeg >/dev/null",
+  "ELECTRON_SKIP_BINARY_DOWNLOAD=1 bun install --frozen-lockfile",
+  "bun run typecheck",
+  "bun test --timeout 60000 test/music-license.test.ts test/upgrade-allowance.test.ts test/translation-passes.test.ts test/shared-translation.test.ts test/live-voice.test.ts test/voice-provider.test.ts test/speaker-transcription.test.ts web/test/interpreter.test.ts web/test/live-voice.test.ts web/test/shared-translation.test.ts web/test/background.test.ts",
+]
