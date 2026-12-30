@@ -225,19 +225,27 @@ backups before each flip).
 
 ## Deploy-on-merge without Actions: `deploy-poll.sh`
 
-Private repos cannot run Actions while the org bill is unpaid, and `deploy-dev2.yml`
-is an Action. `dev2/deploy-poll.sh` (cron on dev2, every 2 minutes, as `anthony`)
-does what it did from the box: for every `~/www/<site>/deploy.env` whose `REPO` is a
-private repo, `git ls-remote <REPO> HEAD` with the site's deploy key, and when that
-is not `.deploy-state`'s `DEPLOYED_SHA`, `deploy-app.sh <sha>` in the background
-(through deploy-gate, so 3 at a time). A failed sha is not retried until a newer
-commit lands. Public repos are skipped: their workflow still runs free. A step the
-workflow ran after the deploy goes in an executable `~/www/<site>/post-deploy.sh`
+Any merge to a site's default branch is deployed. `deploy-dev2.yml` used to do that
+and it is an Action; Actions cannot run for private repos while the org bill is
+unpaid, and since the org was locked (2026-12-28) not for public ones either.
+`dev2/deploy-poll.sh` (cron on dev2, every 2 minutes, as `anthony`) does what the
+workflow did, from the box: for every `~/www/<site>/deploy.env` with a `REPO`,
+`git ls-remote <REPO> HEAD` with the site's deploy key, and when that is not
+`.deploy-state`'s `DEPLOYED_SHA`, `deploy-app.sh <sha>` in the background (through
+deploy-gate, so 3 at a time; a pass starts at most `DEPLOY_POLL_MAX_START`, default
+2). A failed sha is not retried until a newer commit lands. A step the workflow ran
+after the deploy goes in an executable `~/www/<site>/post-deploy.sh`
 (weedforcrypto.com: restart its host-side worker).
 
+It holds a site, and says why in `--status`, when: its containers are not running
+(stopped stacks are stopped on purpose); it is a prebuilt-image site (`IMAGE_REPO`)
+and `<IMAGE_REPO>:<sha>` is not on the box (load it and the next pass deploys); or
+it is a public repo whose own `Deploy to dev2` run for that commit is queued,
+running or succeeded, so the two never both build a merge once Actions works again.
+
 ```
-deploy-poll.sh --status    site, deployed, tip, current|behind|failed|unreachable
-deploy-poll.sh --dry-run   what one pass would deploy
+deploy-poll.sh --status    site, deployed, tip, current|behind (why held)|failed|unreachable
+deploy-poll.sh --dry-run   what one pass would deploy, and what it would hold
 ```
 
 Logs: `~/.local/state/deploy-poll/poll.log` and `<site>.log`.
