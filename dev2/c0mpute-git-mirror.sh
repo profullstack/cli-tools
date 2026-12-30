@@ -25,10 +25,16 @@
 #   - a repo over C0GIT_MAX_MB on GitHub (default 1024): package archives, media.
 #   - an empty repo.
 #
-# The cache repos set c0mpute.deploy=false and c0mpute.ci=false, so a mirror push
-# never deploys an [app] or runs a [ci] table. Where a checkout of the repo sits
-# under C0GIT_SRC the cache borrows its objects (git alternates) and costs almost
-# no disk; a cache that stops working is deleted and cloned again next pass.
+# c0mpute git actions. "CI on push": when the pushed commit has a c0mpute.toml
+# with a [ci] table, the push itself runs those jobs on this machine's builders
+# and prints the result, which is logged here. A repo opts in by adding the
+# table; C0GIT_CI=0 turns it off everywhere. A failed run does not undo the
+# push (the repo is stored either way), and while it runs it holds one of the
+# pass's C0GIT_JOBS slots. "Push to deploy" stays off: the cache repos set
+# c0mpute.deploy=false, so a mirror push never deploys an [app]. Where a
+# checkout of the repo sits under C0GIT_SRC the cache borrows its objects (git
+# alternates) and costs almost no disk; a cache that stops working is deleted
+# and cloned again next pass.
 #
 # Private repos are sealed with this machine's c0mpute identity, whose password
 # is read from the logicsrc vault at run time (C0GIT_PW_VAULT / C0GIT_PW_KEY).
@@ -54,6 +60,8 @@ MAX_MB=${C0GIT_MAX_MB:-1024}
 JOBS=${C0GIT_JOBS:-2}
 PW_VAULT=${C0GIT_PW_VAULT:-profullstack c0mpute-dm prod}
 PW_KEY=${C0GIT_PW_KEY:-C0MPUTE_DM_PASSWORD_DEV2}
+CI_ON_PUSH=${C0GIT_CI:-1}
+CI_TIMEOUT=${C0GIT_CI_TIMEOUT:-5400}
 C0MPUTE=${C0MPUTE_BIN:-c0mpute}
 GH=${GH_BIN:-gh}
 GATEWAY=${C0GIT_GATEWAY:-https://gateway.c0mpute.com}
@@ -171,10 +179,25 @@ mirror_one() { # owner name vis branch oid
     [ -n "$pw" ] || { record "$id" "$cname" "" no-password; log "$owner/$name: private, no identity password; skipped"; return 1; }
   else pw=
   fi
-  if out=$(cd "$dir" && C0MPUTE_DM_PASSWORD="$pw" timeout 1800 "$C0MPUTE" git push c0mpute \
+  # CI on push, for a commit that asks for it with a [ci] table.
+  local ci=false limit=1800
+  if [ "$CI_ON_PUSH" = 1 ] && git -C "$dir" show "$tip:c0mpute.toml" 2>/dev/null | grep -qE '^\[ci(\]|\.)'; then
+    ci=true; limit=$CI_TIMEOUT
+  fi
+  git -C "$dir" config c0mpute.ci "$ci"
+  git -C "$dir" config c0mpute.deploy false
+
+  if out=$(cd "$dir" && C0MPUTE_DM_PASSWORD="$pw" timeout "$limit" "$C0MPUTE" git push c0mpute \
              "refs/heads/$def:refs/heads/$def" --tags 2>&1); then
     record "$id" "$cname" "$tip" ok
     log "$owner/$name: ${tip:0:8} pushed to $cname ($vis)"
+    if [ "$ci" = true ]; then
+      # What the push said about its jobs, one log line each.
+      grep -oE 'c0mpute: ci .*' <<<"$out" | cut -c1-200 | while IFS= read -r line; do
+        log "$owner/$name: ${tip:0:8} ${line#c0mpute: }"
+      done
+      grep -qE 'c0mpute: ci ' <<<"$out" || log "$owner/$name: ${tip:0:8} has a [ci] table but the push reported no run"
+    fi
   elif grep -qiE 'non-fast-forward|fetch first|rejected.*\(stale|not a fast' <<<"$out"; then
     record "$id" "$cname" "$(cut -f2 "$STATE_DIR/repos/$id.tsv" 2>/dev/null)" diverged
     log "$owner/$name: $def was rewritten on GitHub; not forced"
