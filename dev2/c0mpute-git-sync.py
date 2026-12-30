@@ -6,7 +6,7 @@ branch, only ever fast-forward:
 
   c0mpute git   the source: c0mpute://<this machine's key>/<name>
   the hub       a bare repo on this box, fed from c0mpute git; deploys and CI read
-                it, so neither waits on the network or on GitHub
+                it, so neither waits on the network, on GitHub or on a busy gateway
   GitHub        the mirror, pushed from the hub
 
 Until everybody pushes to c0mpute, a commit that lands on GitHub first (a merged
@@ -47,6 +47,9 @@ E = os.environ.get
 os.environ["PATH"] = ":".join([f"{HOME}/.local/bin", f"{HOME}/.c0mpute/bin", f"{HOME}/.local/share/c0mpute/git/bin",
                                f"{HOME}/.local/share/mise/shims", "/usr/local/bin", E("PATH", "/usr/bin:/bin")])
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
+# The nodes that keep our repos, asked directly (tailnet; every reply is checked against the
+# owner's signature by the helper), then the public gateway, which times out under load.
+os.environ.setdefault("C0MPUTE_GIT_GATEWAY", "http://100.116.140.122:7777,http://100.115.66.111:7777,https://gateway.c0mpute.com")
 OWNERS = E("C0GIT_OWNERS", "profullstack,moshcoder,InfernetProtocol,LogicSRC,h4kr,HuskoMoney,skatespotinc,avenasea").split(",")
 STATE = E("C0GIT_SYNC_STATE", f"{HOME}/.local/state/c0mpute-git-sync")
 MIRROR_STATE = E("C0GIT_STATE_DIR", f"{HOME}/.local/state/c0mpute-git-mirror")
@@ -246,11 +249,13 @@ class Repo:
             return "dry"
         if c0 != tip:
             err = self.push("c0mpute", tip)
+            # A busy gateway must not hold up a deploy (2026-12-30: 10 merges waited on one):
+            # the hub moves on, and as it is then ahead, every pass tries this push again.
+            self.git("update-ref", ref, tip)
             if err:
-                log(f"{self.id}: push to c0mpute failed: {err}")
-                return self.save("c0mpute-push-failed")
+                log(f"{self.id}: push to c0mpute failed, will retry: {err}")
+                return self.save("c0mpute-push-failed", **({"gh": gh} if gh else {}))
             log(f"{self.id}: {tip[:8]} -> c0mpute")
-        # Only now: what deploys is what c0mpute holds.
         self.git("update-ref", ref, tip)
         self.save("ok", c0=tip)
         if gh and gh != tip and not self.archived:
