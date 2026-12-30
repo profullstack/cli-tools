@@ -262,7 +262,12 @@ private (end-to-end encrypted; the identity password comes from the logicsrc vau
 `c0mpute-dm--prod` at run time). Names are lowercased with `.` and `_` turned into
 `-` (`ugig.net` is `ugig-net`).
 
-It never forces a push, never deploys or runs CI from a mirror push, and leaves
+c0mpute git actions: when the mirrored commit has a `c0mpute.toml` with a `[ci]`
+table, the push runs those jobs on dev2's builders ("CI on push") and the result
+lines go to the mirror log. A repo opts in by adding the table; `C0GIT_CI=0` turns
+it off. A mirror push never deploys an `[app]` (`c0mpute.deploy=false`).
+
+It never forces a push, and leaves
 alone: repos over 1 GiB, empty repos, and repos already on c0mpute git that it did
 not put there (Tavi apps and other c0mpute-first repos are pushed from their own
 checkouts).
