@@ -7,7 +7,8 @@ dev2-edge: pit.world and the Moshpit names on Caddy, every other dev2 site on ng
                                            any site whose status changed rolls the whole box back
     dev2-edge reload --yes                 Caddyfile only (validate as caddy, backup, reload; no sweeps):
                                            for edge.json changes that only touch Caddy sites, e.g. upstream_host
-                                           (not static_cache: its nginx server has to exist first, use apply)
+                                           (not static_cache: its nginx server has to exist first, use apply).
+                                           Also installs head_inject's nginx server and map first (below)
     dev2-edge route on|off                 point the routed names at Caddy (on) or back at nginx (off),
                                            one nginx reload, no other change: the fast way back
     dev2-edge rollback [TARBALL]           restore /etc/nginx from the apply's backup, stop Caddy
@@ -39,6 +40,12 @@ bin/install.sh, setup-origin.sh on every Moshpit renewal, certbot --nginx) to th
 vhost file changes. Without it, such a line passes `nginx -t`, the reload cannot bind
 :443 and nginx silently keeps the old configuration (a restart fails outright).
 
+head_inject (dev2/head-inject.json, dev2/headers_map.py): the @profullstack/headers <head> tags
+for every Caddy name the package's template lists, with no change to the apps. Caddy sends GET of
+the home page through an nginx server on the loopback, which puts the host's tags before </head>;
+`dev2-site vhost` does the same inside each nginx vhost. A new tag for hosts already routed needs
+nothing here (an hourly timer refreshes the map); a new host needs `dev2-edge reload`.
+
 Run from the box that has root ssh to dev2 (DEV2_HOST). dev2 is production.
 """
 import argparse
@@ -56,6 +63,8 @@ import tempfile
 import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import headers_map  # the @profullstack/headers tags at the edge (head_inject)
 EDGE = os.path.join(HERE, "edge")
 SPEC = os.path.join(EDGE, "edge.json")
 DEV2_HOST = os.environ.get("DEV2_HOST", "dev2.profullstack.com")
@@ -354,7 +363,148 @@ def proxy_path_handles(pp):
     return out
 
 
-def caddy_site(site, s):
+# ------------------------------------------------------------------ head inject
+# The shared <head> tags (@profullstack/headers) for the names Caddy serves, with no change to
+# any app. Caddy has no way to rewrite a body, so for a host the template has tags for it sends
+# GET <path> ("/" plus head-inject.json `paths`) through one nginx server on the loopback, which
+# asks the site's usual upstream for an uncompressed page and puts the host's tags before
+# </head>. Everything else (other paths, POSTs, websockets) keeps going straight to the upstream.
+HEAD_INJECT = os.path.join(HERE, "head-inject.json")
+# Both files hold a `map`, and conf.d is read in name order: they must sort after
+# moshpit-parking.conf, which sets map_hash_max_size. A map parsed before it fixes the default
+# sizes, and nginx then refuses that directive as a duplicate (the first install, 2026-12-30).
+HEAD_INJECT_CONF = "etc/nginx/conf.d/zz-dev2-edge-head-inject.conf"
+HEADERS_MAP_CONF = headers_map.MAP_CONF.lstrip("/")
+HEADERS_MAP_BIN = "usr/local/sbin/profullstack-headers-map"
+HEADERS_UNITS = ("profullstack-headers-map.service", "profullstack-headers-map.timer")
+
+
+def caddy_host_covers(pattern, host):
+    """Caddy's site address matching: a `*` label stands for exactly one label."""
+    a, b = pattern.split("."), host.split(".")
+    return len(a) == len(b) and all(x == "*" or x == y for x, y in zip(a, b))
+
+
+def head_inject_spec(s, path=HEAD_INJECT, template=None):
+    """None, or {"port", "template", "sites": {site index: [(paths, [hosts])]}, "upstreams": {host: upstream}}:
+    which Caddy site answers each host the template has tags for, and where its page really comes from.
+    A host no Caddy site covers is not this tool's: an nginx vhost (dev2-site vhost) or another box."""
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        hi = json.load(f)
+    port = hi.get("port")
+    taken = set(s["ports"].values()) | {int(x["proxy"]) for x in s["sites"] if "proxy" in x and not x.get("upstream_host")} \
+        | {x["static_cache"]["port"] for x in s["sites"] if x.get("static_cache")}
+    if not isinstance(port, int) or port in taken:
+        die("head-inject.json: port must be a loopback port of its own, not one a site or the edge uses")
+    try:
+        template = template or headers_map.load_template()
+    except headers_map.TemplateError as e:
+        die(str(e))
+    exact = {h: i for i, x in enumerate(s["sites"]) for h in x["hosts"] if "*" not in h}
+    wild = [(h, i) for i, x in enumerate(s["sites"]) for h in x["hosts"] if "*" in h]
+    sites, ups = {}, {}
+    for host in headers_map.edge_hosts(template):
+        i = exact.get(host, next((i for pat, i in wild if caddy_host_covers(pat, host)), None))
+        if i is None:
+            continue
+        site = s["sites"][i]
+        if "proxy" not in site:
+            continue  # a file_server or redirect site has no page of an app's to add tags to
+        paths = ["/"] + [x for x in (hi.get("paths") or {}).get(host, []) if x != "/"]
+        mounted = [m.rstrip("*").rstrip("/") for m in list(site.get("proxy_paths") or {}) + list(site.get("app_paths") or {})]
+        for x in paths:
+            if not re.fullmatch(r"/[A-Za-z0-9._~/-]*", x):
+                die(f"head-inject.json: paths[{host!r}] wants plain paths such as \"/signin\", not {x!r}")
+            if any(m and (x == m or x.startswith(m + "/")) for m in mounted):
+                die(f"head-inject.json: {host}{x} is an app mounted under a path (proxy_paths / app_paths), not the site's own page")
+        ups[host] = f"127.0.0.1:{int(site['static_cache']['port'])}" if site.get("static_cache") else upstream(site)
+        groups = sites.setdefault(i, [])
+        for g in groups:
+            if g[0] == paths:
+                g[1].append(host)
+                break
+        else:
+            groups.append((paths, [host]))
+    return {"port": port, "template": template, "sites": sites, "upstreams": ups} if ups else None
+
+
+def head_inject_handles(groups, port):
+    """The Caddy route for one site: GET of these paths, for these hosts, goes through the nginx
+    server that adds the tags. Not an Upgrade request: a websocket on / keeps its direct line."""
+    out = ["\t# head_inject: the page gets these names' @profullstack/headers tags (nginx 127.0.0.1:%d)" % port]
+    for n, (paths, hosts) in enumerate(groups):
+        out += [f"\t@head_inject{n} {{", "\t\tmethod GET HEAD", "\t\tpath " + " ".join(paths), "\t\thost " + " ".join(hosts),
+                "\t\tnot header Upgrade *", "\t}", f"\thandle @head_inject{n} {{", f"\t\timport edge_proxy {port}", "\t}"]
+    return out
+
+
+def render_head_inject(s, hi):
+    """nginx between Caddy and a site's upstream, for the pages that get the shared <head> tags."""
+    if not hi:
+        return None
+    ups = hi["upstreams"]
+    width = max(len(h) for h in ups)
+    rows = "\n".join(f"    {h:<{width}} {ups[h]};" for h in sorted(ups))
+    return HEADER.replace("dev2/edge/edge.json", "dev2/edge/edge.json + dev2/head-inject.json") + f"""# The @profullstack/headers tags for names Caddy serves (dev2/headers_map.py). Caddy still
+# terminates TLS and sends only GET of a listed host's home page here (see @head_inject in the
+# Caddyfile); this asks the site's usual upstream for the page, uncompressed because
+# sub_filter cannot read gzip, and puts {headers_map.MAP_VAR} (conf.d/profullstack-headers.conf,
+# by $host) before </head>. A page with no </head>, or a host with no tags, passes through as it
+# is. Streaming, not buffered: whatever the app sends reaches Caddy as it is sent.
+map $host $dev2_edge_head_upstream {{
+    default "";
+{rows}
+}}
+
+server {{
+    listen 127.0.0.1:{hi['port']};
+    server_name _;
+    access_log off;
+    underscores_in_headers on;
+    ignore_invalid_headers off;
+    large_client_header_buffers 8 64k;
+
+    # The app no longer compresses these pages, so this does (Caddy leaves an encoded response alone).
+    gzip on;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types text/plain application/json;
+
+    location / {{
+        # Only names in the map above have an upstream: nothing else is proxied anywhere.
+        if ($dev2_edge_head_upstream = "") {{ return 421; }}
+        proxy_pass http://$dev2_edge_head_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Connection "";
+        proxy_set_header Accept-Encoding "";
+        proxy_redirect off;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        # Headers are read into proxy_buffer_size even with buffering off (big auth cookies); the
+        # other two only keep nginx's own size check happy, as in the vhost template.
+        proxy_buffer_size 64k;
+        proxy_buffers 8 64k;
+        proxy_busy_buffers_size 128k;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        # The app's own Server and Date, not this hop's; and nothing an X-Accel header asks for.
+        proxy_pass_header Server;
+        proxy_pass_header Date;
+        proxy_ignore_headers X-Accel-Redirect X-Accel-Expires X-Accel-Limit-Rate X-Accel-Buffering X-Accel-Charset;
+
+        sub_filter '</head>' '{headers_map.MAP_VAR}</head>';
+        sub_filter_once on;
+        sub_filter_last_modified on;
+    }}
+}}
+"""
+
+
+def caddy_site(site, s, inject=None):
     tls = "edge_tls_moshpit" if site.get("moshpit") else "edge_tls"
     lines = [", ".join(f"https://{h}" for h in site["hosts"]) + " {", f"\timport {tls}"]
     if site.get("max_body"):
@@ -376,6 +526,9 @@ def caddy_site(site, s):
     # /a/<app id>/ on any host, so one rewrite puts it under the site's own name.
     for prefix, app in sorted(site.get("app_paths", {}).items()):
         lines.append(f"\trewrite {prefix} /a/{app}{{uri}}")
+    inj = head_inject_handles(*inject) if inject else []
+    if not site.get("static_cache"):
+        lines += inj
     if "proxy" in site and site.get("retry"):
         # While the app restarts (a deploy), hold the request and keep dialing instead of
         # answering 502: webhooks that drive live calls (Telnyx) must not fail mid-call.
@@ -389,6 +542,7 @@ def caddy_site(site, s):
         cache = int(site["static_cache"]["port"])
         # Only a release, on the cache's own port, may make it fetch a file again.
         lines.append("\trequest_header -X-Edge-Refresh")
+        lines += inj  # its page comes from the cache too: the injector's upstream for this site
         pp = site.get("proxy_paths") or {}
         if site.get("app_paths") or pp:
             lines += proxy_path_handles(pp)
@@ -411,8 +565,9 @@ def caddy_site(site, s):
     return "\n".join(lines) + "\n}\n"
 
 
-def render_caddyfile(s):
+def render_caddyfile(s, hi=None):
     p = s["ports"]
+    inject = lambda i: (hi["sites"][i], hi["port"]) if hi and i in hi["sites"] else None
     return HEADER + f"""# Caddy only ever sees connections the nginx stream proxy hands it (127.0.0.1:{p['caddy']},
 # PROXY protocol first). It issues nothing: certificates are bundles caddy-edge-certs
 # copies from certbot / pit-proxy-cert / moshpit-renew. Upstreams are the ones nginx used.
@@ -466,7 +621,7 @@ def render_caddyfile(s):
 \t}}
 }}
 
-""" + "\n".join(caddy_site(site, s) for site in s["sites"])
+""" + "\n".join(caddy_site(site, s, inject(i)) for i, site in enumerate(s["sites"]))
 
 
 UNITS = ("caddy.service", "caddy-edge-certs.service", "caddy-edge-certs.path", "caddy-edge-certs.timer",
@@ -474,12 +629,13 @@ UNITS = ("caddy.service", "caddy-edge-certs.service", "caddy-edge-certs.path", "
 SCRIPTS = ("nginx-edge-listen", "caddy-edge-certs", "edge-sweep", "edge-box")
 
 
-def render(out, s, on=True):
+def render(out, s, on=True, hi=False):
     """Every file the box needs, laid out as the box paths under out/root/."""
+    hi = head_inject_spec(s) if hi is False else hi
     files = {
         "etc/nginx/stream-enabled/dev2-edge.conf": render_stream(s, on),
         "etc/nginx/conf.d/00-edge-realip.conf": render_realip(s),
-        "etc/caddy/Caddyfile": render_caddyfile(s),
+        "etc/caddy/Caddyfile": render_caddyfile(s, hi),
         "etc/caddy/edge-cert-sources": render_cert_sources(s),
     }
     c0http = render_c0mpute_http(s)
@@ -489,6 +645,13 @@ def render(out, s, on=True):
     static = render_static_cache(s)
     if static:
         files[STATIC_CACHE_CONF] = static
+    if hi:
+        # The map the injector's sub_filter reads, the injector, and what keeps the map current.
+        files[HEADERS_MAP_CONF] = headers_map.nginx_map(hi["template"])
+        files[HEAD_INJECT_CONF] = render_head_inject(s, hi)
+        for u in HEADERS_UNITS:
+            with open(os.path.join(EDGE, "systemd", u)) as f:
+                files[f"etc/systemd/system/{u}"] = f.read()
     for u in UNITS:
         with open(os.path.join(EDGE, "systemd", u)) as f:
             files[f"etc/systemd/system/{u}"] = f.read()
@@ -504,9 +667,15 @@ def render(out, s, on=True):
         os.makedirs(os.path.dirname(d), exist_ok=True)
         shutil.copy(os.path.join(EDGE, sc), d)
         os.chmod(d, 0o755)
+    extra = []
+    if hi:
+        d = os.path.join(out, "root", HEADERS_MAP_BIN)
+        shutil.copy(os.path.join(HERE, "headers_map.py"), d)
+        os.chmod(d, 0o755)
+        extra.append(HEADERS_MAP_BIN)
     with open(os.path.join(out, "edge.json"), "w") as f:
         json.dump(s, f, indent=1)
-    return sorted(files) + [f"usr/local/sbin/{x}" for x in SCRIPTS]
+    return sorted(files) + [f"usr/local/sbin/{x}" for x in SCRIPTS] + extra
 
 
 # ------------------------------------------------------------------ caddy binary
@@ -590,7 +759,23 @@ def cmd_reload(a):
         die("this reloads production Caddy on dev2: re-run with --yes")
     remote = ship(with_caddy=False)
     ts = os.path.basename(remote)
-    cmd = (f"set -e; install -m 0644 {remote}/root/etc/caddy/Caddyfile /etc/caddy/Caddyfile.next; "
+    # head_inject: its nginx server (and the map it reads) has to answer before Caddy sends it a
+    # request, so those go in first. Kept copies sit in the bundle directory, never in conf.d.
+    # nginx refusing the pair puts the previous files back and stops before Caddy is touched.
+    hi = (f"if [ -f {remote}/root/{HEAD_INJECT_CONF} ]; then changed=0; "
+          f"for f in {HEADERS_MAP_CONF} {HEAD_INJECT_CONF}; do "
+          f"if ! cmp -s {remote}/root/$f /$f; then changed=1; "
+          f"if [ -f /$f ]; then cp -p /$f {remote}/prev-$(basename $f); fi; install -m 0644 {remote}/root/$f /$f; fi; done; "
+          f"install -m 0755 {remote}/root/{HEADERS_MAP_BIN} /{HEADERS_MAP_BIN}; "
+          + "".join(f"install -m 0644 {remote}/root/etc/systemd/system/{u} /etc/systemd/system/{u}; " for u in HEADERS_UNITS)
+          + f"systemctl daemon-reload; systemctl enable --now -q {HEADERS_UNITS[1]}; "
+          "if [ $changed = 1 ]; then "
+          "if ! nginx -t -q 2>/tmp/dev2-edge-nginx-t.log; then tail -n 3 /tmp/dev2-edge-nginx-t.log >&2; "
+          f"for f in {HEADERS_MAP_CONF} {HEAD_INJECT_CONF}; do "
+          f"if [ -f {remote}/prev-$(basename $f) ]; then cp -p {remote}/prev-$(basename $f) /$f; else mv /$f {remote}/refused-$(basename $f); fi; done; "
+          "echo 'nginx -t refused the head_inject files: put back, nothing changed' >&2; exit 1; fi; "
+          "systemctl reload nginx; sleep 1; echo 'head_inject: nginx files installed, nginx reloaded'; fi; fi; ")
+    cmd = (f"set -e; {hi}install -m 0644 {remote}/root/etc/caddy/Caddyfile /etc/caddy/Caddyfile.next; "
            "runuser -u caddy -- env HOME=/var/lib/caddy /usr/local/bin/caddy validate "
            "--config /etc/caddy/Caddyfile.next --adapter caddyfile >/dev/null 2>&1 "
            "|| { echo 'caddy validate failed: nothing changed' >&2; rm -f /etc/caddy/Caddyfile.next; exit 1; }; "

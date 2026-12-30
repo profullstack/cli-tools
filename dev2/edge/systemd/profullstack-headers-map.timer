@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly: pick up a new @profullstack/headers template
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

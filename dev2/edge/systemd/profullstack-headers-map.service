@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the @profullstack/headers nginx map (conf.d/profullstack-headers.conf)
+Documentation=https://github.com/profullstack/headers
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Reads the template from the CDN, writes the map only when it changed, `nginx -t`, reload.
+# A template it cannot read, or a map nginx refuses, leaves the previous map in place.
+ExecStart=/usr/local/sbin/profullstack-headers-map install --quiet
+TimeoutStartSec=120
