@@ -370,6 +370,7 @@ def proxy_path_handles(pp):
 # asks the site's usual upstream for an uncompressed page and puts the host's tags before
 # </head>. Everything else (other paths, POSTs, websockets) keeps going straight to the upstream.
 HEAD_INJECT = os.path.join(HERE, "head-inject.json")
+BLOG_HOSTS = os.path.join(HERE, "blog-hosts.json")
 # Both files hold a `map`, and conf.d is read in name order: they must sort after
 # moshpit-parking.conf, which sets map_hash_max_size. A map parsed before it fixes the default
 # sizes, and nginx then refuses that directive as a duplicate (the first install, 2026-12-30).
@@ -440,6 +441,32 @@ def head_inject_handles(groups, port):
     return out
 
 
+def hosted_blog_hosts(s, path=BLOG_HOSTS):
+    """({site index: [hosts]}, port): sites whose /blog is crawlproof's hosted blog (dev2/blog-hosts.json)."""
+    if not os.path.exists(path):
+        return {}, 0
+    with open(path) as f:
+        spec_ = json.load(f)
+    exact = {h: i for i, x in enumerate(s["sites"]) for h in x["hosts"] if "*" not in h}
+    wild = [(h, i) for i, x in enumerate(s["sites"]) for h in x["hosts"] if "*" in h]
+    out = {}
+    for host in spec_["hosts"]:
+        if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+            die(f"blog-hosts.json: {host!r} is not a host name")
+        i = exact.get(host, next((i for pat, i in wild if caddy_host_covers(pat, host)), None))
+        if i is None:
+            die(f"blog-hosts.json: no Caddy site serves {host}")
+        out.setdefault(i, []).append(host)
+    return out, int(spec_["port"])
+
+
+def hosted_blog_handle(hosts, port):
+    """/blog, /blog/<slug>, /blog/rss.xml and /blog/sitemap.xml, and nothing deeper, go to crawlproof."""
+    return ["\t# hosted blog: crawlproof serves these names' /blog (dev2/blog-hosts.json)", "\t@hosted_blog {", "\t\tmethod GET HEAD",
+            "\t\thost " + " ".join(hosts), "\t\tpath_regexp hb ^/blog(/[A-Za-z0-9._-]+)?/?$", "\t}", "\thandle @hosted_blog {",
+            "\t\trewrite * /hosted-blog/{http.request.host}{re.hb.1}", f"\t\timport edge_proxy {port}", "\t}"]
+
+
 def render_head_inject(s, hi):
     """nginx between Caddy and a site's upstream, for the pages that get the shared <head> tags."""
     if not hi:
@@ -504,7 +531,7 @@ server {{
 """
 
 
-def caddy_site(site, s, inject=None):
+def caddy_site(site, s, inject=None, blog=None):
     tls = "edge_tls_moshpit" if site.get("moshpit") else "edge_tls"
     lines = [", ".join(f"https://{h}" for h in site["hosts"]) + " {", f"\timport {tls}"]
     if site.get("max_body"):
@@ -526,6 +553,8 @@ def caddy_site(site, s, inject=None):
     # /a/<app id>/ on any host, so one rewrite puts it under the site's own name.
     for prefix, app in sorted(site.get("app_paths", {}).items()):
         lines.append(f"\trewrite {prefix} /a/{app}{{uri}}")
+    if blog:
+        lines += hosted_blog_handle(*blog)
     inj = head_inject_handles(*inject) if inject else []
     if not site.get("static_cache"):
         lines += inj
@@ -568,6 +597,7 @@ def caddy_site(site, s, inject=None):
 def render_caddyfile(s, hi=None):
     p = s["ports"]
     inject = lambda i: (hi["sites"][i], hi["port"]) if hi and i in hi["sites"] else None
+    blogs, blog_port = hosted_blog_hosts(s)
     return HEADER + f"""# Caddy only ever sees connections the nginx stream proxy hands it (127.0.0.1:{p['caddy']},
 # PROXY protocol first). It issues nothing: certificates are bundles caddy-edge-certs
 # copies from certbot / pit-proxy-cert / moshpit-renew. Upstreams are the ones nginx used.
@@ -621,7 +651,7 @@ def render_caddyfile(s, hi=None):
 \t}}
 }}
 
-""" + "\n".join(caddy_site(site, s, inject(i)) for i, site in enumerate(s["sites"]))
+""" + "\n".join(caddy_site(site, s, inject(i), (blogs[i], blog_port) if i in blogs else None) for i, site in enumerate(s["sites"]))
 
 
 UNITS = ("caddy.service", "caddy-edge-certs.service", "caddy-edge-certs.path", "caddy-edge-certs.timer",
