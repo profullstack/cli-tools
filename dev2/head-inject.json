@@ -1,0 +1,9 @@
+{
+ "//": "How the dev2 edge adds the @profullstack/headers tags to a page's <head> (dev2/headers_map.py). WHICH hosts and WHICH tags come from the package's template, not from here. Hosts served by an nginx vhost get them from `dev2-site vhost` (an exact `location = <path>`); hosts on Caddy from `dev2-edge` (Caddy sends GET <path> through an nginx server on the loopback `port`). Only the listed paths are touched: `/` for every host, plus `paths` for a host whose home page redirects (a verifier follows the redirect and reads that page).",
+ "port": 8462,
+ "paths": {
+  "ai.profullstack.com": ["/signin"],
+  "bittorrented.com": ["/features"],
+  "c0upons-bbs.pwa.pit.world": ["/bbs"]
+ }
+}

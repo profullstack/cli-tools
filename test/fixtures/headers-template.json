@@ -1,0 +1,16 @@
+{
+  "renderer": 1,
+  "version": "0.0.0-test",
+  "sets": [
+    {
+      "id": "verify",
+      "tags": [{ "tag": "meta", "name": "example-verify", "content": "tok_123" }],
+      "hosts": ["pit.world", "tavi.pit.world", "c0upons-bbs.pwa.pit.world", "alt.config.pit.world", "group.call.pit.world", "weedforcrypto.pwa.pit.world", "www.pit.world", "b1dz.com", "bl0ggers.com", "ai.profullstack.com", "elsewhere.example"]
+    },
+    {
+      "id": "second",
+      "tags": [{ "tag": "meta", "name": "robots", "content": "noindex" }, { "tag": "link", "rel": "me", "href": "https://social.example/@us" }],
+      "hosts": ["b1dz.com", "*.wild.example"]
+    }
+  ]
+}

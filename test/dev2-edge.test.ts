@@ -22,8 +22,10 @@ const SPEC = JSON.parse(readFileSync(join(EDGE, 'edge.json'), 'utf8'));
 let dir = '';
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = ''; });
 const tmp = () => (dir = mkdtempSync(join(tmpdir(), 'dev2-edge-')));
+// head_inject reads the @profullstack/headers template; tests read a fixture, never the CDN.
+const HEADERS_TEMPLATE = resolve(__dirname, 'fixtures/headers-template.json');
 const py = (args: string[], env: Record<string, string> = {}) =>
-  spawnSync('python3', args, { encoding: 'utf8', env: { ...process.env, ...env } });
+  spawnSync('python3', args, { encoding: 'utf8', env: { ...process.env, PROFULLSTACK_HEADERS_TEMPLATE: HEADERS_TEMPLATE, ...env } });
 
 describe('nginx-edge-listen', () => {
   const VHOST = [
@@ -247,7 +249,9 @@ describe('dev2-edge render', () => {
     const { d, caddy } = render();
     const site = SPEC.sites.find((x: any) => x.hosts[0] === 'tavi.pit.world');
     expect(site.static_cache.port).toBe(7790);
-    const block = caddy.slice(caddy.indexOf('https://tavi.pit.world {'), caddy.indexOf('\n}\n', caddy.indexOf('https://tavi.pit.world {')));
+    // Without the head_inject route (dev2-head-inject.test.ts covers where that goes).
+    const block = caddy.slice(caddy.indexOf('https://tavi.pit.world {'), caddy.indexOf('\n}\n', caddy.indexOf('https://tavi.pit.world {')))
+      .replace(/\t# head_inject[^\n]*\n[\s\S]*?\thandle @head_inject\d+ \{\n\t\timport edge_proxy \d+\n\t\}\n/, '');
     // A dev2-local app under a path (proxy_paths, e.g. the /bbs board) comes first, then the
     // gateway apps (rewritten to /a/<id>/), then everything else to the cache.
     expect(block).toMatch(/rewrite \/mcp \/a\/[0-9a-f]{20}\{uri\}\n\trequest_header -X-Edge-Refresh\n\t@pp0 path \/bbs \/bbs\/\*\n\thandle @pp0 \{\n\t\timport edge_proxy 3351\n\t\}\n\t@edge_apps path \/a\/\*\n\thandle @edge_apps \{\n\t\timport edge_proxy 7777\n\t\}\n\thandle \{\n\t\timport edge_proxy 7790\n\t\}/);

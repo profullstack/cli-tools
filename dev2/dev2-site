@@ -55,6 +55,8 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import headers_map  # the @profullstack/headers tags at the edge (head_inject)
 TEMPLATES = os.path.join(HERE, "templates")
 REGISTRY = os.path.join(HERE, "sites.json")
 OVERRIDES = os.path.join(HERE, "sites.overrides.json")
@@ -1648,7 +1650,70 @@ server {{
 """
     return conf, hosts
 
+# The shared <head> tags (@profullstack/headers), added by nginx so no app has to change.
+# Each https server block that answers a host the template has tags for gets an exact
+# `location = <path>` ("/" plus head-inject.json `paths` for that host) ahead of its
+# catch-all: the same proxying, the app asked for an uncompressed page (sub_filter cannot
+# read gzip; nginx compresses on the way out), and the host's tags put before </head>.
+# The tags come from $profullstack_head_tags (conf.d/profullstack-headers.conf, a map by
+# $host that headers_map.py keeps current), so a server block that also answers other
+# names (*.bl0ggers.com) adds nothing for those, and a new tag needs no re-render.
+HEAD_INJECT = os.path.join(HERE, "head-inject.json")
+PROXIED_ROOT = re.compile(r"    location / \{\n        proxy_pass [^\n]+\n(?:        [^\n]*\n|\n)*?    \}\n")
+
+def head_inject_spec(path=HEAD_INJECT):
+    """head-inject.json plus the hosts the template has tags for; None when the file is absent."""
+    if not os.path.exists(path): return None
+    hi = json.load(open(path))
+    for h, ps in (hi.get("paths") or {}).items():
+        if not isinstance(ps, list) or not all(isinstance(x, str) and re.fullmatch(r"/[A-Za-z0-9._~/-]*", x) for x in ps):
+            die(f"head-inject.json: paths[{h!r}] wants a list of plain paths such as \"/signin\"")
+    hi["hosts"] = headers_map.edge_hosts(headers_template())
+    return hi
+
+_HEADERS_TEMPLATE = []
+def headers_template():
+    """The @profullstack/headers template, read once per run (`vhost --all` renders 70 sites)."""
+    if not _HEADERS_TEMPLATE:
+        try: _HEADERS_TEMPLATE.append(headers_map.load_template())
+        except headers_map.TemplateError as e: die(str(e))
+    return _HEADERS_TEMPLATE[0]
+
+def head_inject(conf, hi):
+    if not hi or not hi["hosts"]: return conf
+    out = []
+    for part in re.split(r"(?m)^(?=server \{)", conf):
+        names = re.search(r"\n    server_name ([^;]+);", part)
+        # An https server: `listen 443 ssl` as rendered, `listen 127.0.0.1:8444 ssl proxy_protocol` once
+        # nginx-edge-listen has moved it behind the edge, so this also works on a vhost read back from the box.
+        if not (part.startswith("server {") and names and re.search(r"\n    listen [^;]*\bssl\b", part)):
+            out.append(part); continue
+        names = names.group(1).split()
+        hosts = [h for h in hi["hosts"] if any(h == n or (n.startswith("*.") and h.endswith(n[1:])) for n in names)]
+        root = PROXIED_ROOT.search(part)
+        if not hosts or not root:
+            out.append(part); continue
+        paths = sorted({"/"} | {x for h in hosts for x in (hi.get("paths") or {}).get(h, [])})
+        body = root.group(0).split("\n", 1)[1].rsplit("    }\n", 1)[0]
+        blocks = ("    # head_inject: the @profullstack/headers tags for " + ", ".join(hosts) + " (dev2/headers_map.py).\n"
+                  "    # Same proxying as `location /`; the app sends the page uncompressed so sub_filter can read it.\n")
+        for x in paths:
+            if re.search(r"\n    location = " + re.escape(x) + r" \{", part):
+                die(f"{hosts[0]}: the vhost already has `location = {x}`, head_inject cannot add its own")
+            blocks += (f"    location = {x} {{\n" + body
+                       + '        proxy_set_header Accept-Encoding "";\n'
+                       + "        sub_filter '</head>' '" + headers_map.MAP_VAR + "</head>';\n"
+                       + "        sub_filter_once on;\n"
+                       + "        sub_filter_last_modified on;\n"
+                       + "    }\n")
+        out.append(part[:root.start()] + blocks + "\n" + part[root.start():])
+    return "".join(out)
+
 def render_vhost(s):
+    conf, domains = render_vhost_plain(s)
+    return head_inject(conf, head_inject_spec()), domains
+
+def render_vhost_plain(s):
     if s.get("redirect_to"):
         return render_redirect_vhost(s, s["redirect_to"])
     proxies = s.get("proxies") or []
@@ -1749,6 +1814,8 @@ def cmd_vhost(args):
             continue
         ssh("root", f"test -s /etc/nginx/ssl/{s['site']}/fullchain.pem") if not getattr(args, "no_cert_check", False) else None
         ssh_put(KEEPALIVE_MAP_BODY, KEEPALIVE_MAP, "0644")  # the vhost references its variable
+        if headers_map.MAP_VAR in conf:  # and this one: the host's <head> tags (head_inject)
+            ssh_put(headers_map.nginx_map(headers_template()), headers_map.MAP_CONF, "0644")
         log(f"nginx vhost {s['site']} -> 127.0.0.1:{s.get('port')} ({', '.join(domains)})")
         install_maintenance(s)  # before the vhost points error_page at it
         ssh_put(conf, f"/tmp/dev2-site-{s['site']}.conf", "0644")

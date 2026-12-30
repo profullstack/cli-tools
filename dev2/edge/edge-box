@@ -35,6 +35,11 @@ C0MPUTE_HTTP = "etc/nginx/conf.d/c0mpute-edge-http.conf"
 C0MPUTE_FILES = ["etc/nginx/dev2-edge/iana-tlds.stream.map", C0MPUTE_HTTP]
 # The cache servers Caddy proxies static sites to (edge.json static_cache): on nginx before Caddy points at them.
 STATIC_CACHE = "etc/nginx/conf.d/dev2-edge-static-cache.conf"
+# head_inject (dev2-edge): the @profullstack/headers map, the nginx server Caddy sends pages through,
+# and what keeps the map current. Installed before the Caddyfile that routes to that server.
+HEAD_INJECT = ["etc/nginx/conf.d/profullstack-headers.conf", "etc/nginx/conf.d/zz-dev2-edge-head-inject.conf"]
+HEAD_INJECT_EXTRA = ["usr/local/sbin/profullstack-headers-map", "etc/systemd/system/profullstack-headers-map.service",
+                     "etc/systemd/system/profullstack-headers-map.timer"]
 REALIP_CONF = "/etc/nginx/conf.d/00-edge-realip.conf"
 CF_CONF = "/etc/nginx/conf.d/cloudflare-realip.conf"
 DROPIN = "/etc/systemd/system/nginx.service.d/dev2-edge.conf"
@@ -290,6 +295,14 @@ def apply(bundle):
                 run("systemctl reload nginx")
                 time.sleep(2)
             say("static cache servers installed (edge.json static_cache)")
+        if os.path.exists(f"{bundle}/root/{HEAD_INJECT[1]}"):
+            install_files(bundle, HEAD_INJECT + HEAD_INJECT_EXTRA)
+            run("nginx -t -q", capture=True)
+            if edge_on:
+                run("systemctl reload nginx")
+                time.sleep(2)
+            run("systemctl daemon-reload; systemctl enable --now -q profullstack-headers-map.timer")
+            say("head_inject server and @profullstack/headers map installed (head-inject.json)")
 
         install_caddy(bundle, spec)
         install_files(bundle, ["etc/caddy/Caddyfile", "etc/caddy/edge-cert-sources"]
@@ -374,7 +387,7 @@ def new_sites(spec):
 
 def restore_live(tgz):
     """Undo a failed re-apply on a live edge: the Caddyfile, cert sources and stream map from the backup."""
-    keep = {"etc/caddy/Caddyfile", "etc/caddy/edge-cert-sources", "etc/nginx/stream-enabled/dev2-edge.conf", C0MPUTE_HTTP, STATIC_CACHE}
+    keep = {"etc/caddy/Caddyfile", "etc/caddy/edge-cert-sources", "etc/nginx/stream-enabled/dev2-edge.conf", C0MPUTE_HTTP, STATIC_CACHE, *HEAD_INJECT}
     with tarfile.open(tgz) as tf:
         members = [m for m in tf.getmembers() if m.name in keep]
         tf.extractall("/", members=members, **({"filter": "fully_trusted"} if hasattr(tarfile, "data_filter") else {}))
