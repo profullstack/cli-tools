@@ -47,9 +47,12 @@ E = os.environ.get
 os.environ["PATH"] = ":".join([f"{HOME}/.local/bin", f"{HOME}/.c0mpute/bin", f"{HOME}/.local/share/c0mpute/git/bin",
                                f"{HOME}/.local/share/mise/shims", "/usr/local/bin", E("PATH", "/usr/bin:/bin")])
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
-# The nodes that keep our repos, asked directly (tailnet; every reply is checked against the
-# owner's signature by the helper), then the public gateway, which times out under load.
-os.environ.setdefault("C0MPUTE_GIT_GATEWAY", "http://100.116.140.122:7777,http://100.115.66.111:7777,https://gateway.c0mpute.com")
+# The helper waits for EVERY gateway it is given before it answers a read, so one overloaded
+# node makes all reads slow (seed.vienna, 2026-12-30). Reads ask this box's own node and
+# inference.vienna; a push goes to the first that takes it, the public gateway last. Whatever
+# answers, the helper checks the owner's signature.
+READ_FROM = {"C0MPUTE_GIT_GATEWAY": E("C0GIT_READ_FROM", "http://127.0.0.1:7777,http://100.116.140.122:7777")}
+PUSH_TO = {"C0MPUTE_GIT_GATEWAY": E("C0GIT_PUSH_TO", "http://100.116.140.122:7777,https://gateway.c0mpute.com")}
 OWNERS = E("C0GIT_OWNERS", "profullstack,moshcoder,InfernetProtocol,LogicSRC,h4kr,HuskoMoney,skatespotinc,avenasea").split(",")
 STATE = E("C0GIT_SYNC_STATE", f"{HOME}/.local/state/c0mpute-git-sync")
 MIRROR_STATE = E("C0GIT_STATE_DIR", f"{HOME}/.local/state/c0mpute-git-mirror")
@@ -196,13 +199,13 @@ class Repo:
 
     def fetch(self, remote):
         return self.git("fetch", "-q", "--no-tags", remote, f"+refs/heads/{self.branch}:refs/remotes/{remote}/{self.branch}",
-                        "refs/tags/*:refs/tags/*", timeout=1800, env=self.env)[0] == 0 or \
-               self.git("fetch", "-q", "--no-tags", remote, f"+refs/heads/{self.branch}:refs/remotes/{remote}/{self.branch}", timeout=1800, env=self.env)[0] == 0
+                        "refs/tags/*:refs/tags/*", timeout=600, env={**self.env, **READ_FROM})[0] == 0 or \
+               self.git("fetch", "-q", "--no-tags", remote, f"+refs/heads/{self.branch}:refs/remotes/{remote}/{self.branch}", timeout=600, env={**self.env, **READ_FROM})[0] == 0
 
     def push(self, remote, oid):
-        rc, _, err = self.git("push", remote, f"{oid}:refs/heads/{self.branch}", timeout=PUSH_TIMEOUT, env=self.env)
+        rc, _, err = self.git("push", remote, f"{oid}:refs/heads/{self.branch}", timeout=PUSH_TIMEOUT, env={**self.env, **PUSH_TO})
         if rc == 0:  # a tag that moved is that tag's problem, not the branch's
-            self.git("push", "-q", remote, "--tags", timeout=1800, env=self.env)
+            self.git("push", "-q", remote, "--tags", timeout=PUSH_TIMEOUT, env={**self.env, **PUSH_TO})
             return ""
         lines = [l for l in err.splitlines() if l.strip() and "tracing initialised" not in l and " INFO " not in l]
         return " | ".join(lines[-3:])[:300] or f"exit {rc}"
@@ -217,7 +220,7 @@ class Repo:
             return self.save("no-clone")
         ref = f"refs/heads/{self.branch}"
         hub = self.git("rev-parse", "--verify", "-q", ref + "^{commit}")[1].strip()
-        rc, out, _ = self.git("ls-remote", "c0mpute", ref, timeout=90, env=self.env)
+        rc, out, _ = self.git("ls-remote", "c0mpute", ref, timeout=30, env={**self.env, **READ_FROM})
         c0 = out.split("\t")[0].strip() if rc == 0 else ""
         gh = self.gh or ""
         if hub and c0 == hub and gh in ("", hub):
