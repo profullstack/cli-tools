@@ -3863,6 +3863,9 @@ BASE_PACKAGES=(
 	# ripgrep gives you rg, which is what anyone reaching for `find | rg`
 	# expects to already be there. ack stays -- it is what .ackrc configures.
 	ripgrep
+	# Node 26 links against libatomic.so.1, which a minimal Ubuntu image lacks;
+	# without it mise's node, and so moshcode and threatcrush, fail to install.
+	libatomic1
 	# lynx is the backup terminal browser: chawan is the one we want, but it
 	# is amd64-only and comes from a .deb off the author's site, so there has
 	# to be something in apt that always works
