@@ -22,6 +22,10 @@ eq "a merge on GitHub" "$(go)" ok; eq " reaches c0mpute" "$(tip "$T/c0/a")" "$th
 four=$(c four); git push -q "$T/c0/a" main
 eq "GitHub down" "$(go null)" ok; eq " deploys still move" "$(tip "$hub")" "$four"; eq " mirror waits" "$(tip "$T/gh/profullstack/a.git")" "$three"
 eq "GitHub back" "$(go)" ok; eq " mirror catches up" "$(tip "$T/gh/profullstack/a.git")" "$four"
+mv "$T/c0/a" "$T/c0/away"; five=$(c five); git push -q "$T/gh/profullstack/a.git" main
+eq "c0mpute not taking pushes" "$(go)" c0mpute-push-failed; eq " deploys still move" "$(tip "$hub")" "$five"
+mv "$T/c0/away" "$T/c0/a"
+eq "c0mpute back" "$(go)" ok; eq " it gets the commit" "$(tip "$T/c0/a")" "$five"; four=$five
 git push -qf "$T/c0/a" "$three:main"
 eq "a gateway that lost the newest version" "$(go)" ok; eq " is given it again" "$(tip "$T/c0/a")" "$four"
 git push -qf "$T/gh/profullstack/a.git" "$two:main"
