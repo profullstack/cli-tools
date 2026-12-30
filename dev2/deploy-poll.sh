@@ -1,20 +1,35 @@
 #!/usr/bin/env bash
 #
-# Deploy-on-merge for dev2 sites whose repo is PRIVATE, without GitHub Actions.
+# Deploy-on-merge for every dev2 site, without GitHub Actions.
 #
-# Private profullstack repos cannot run Actions while the org bill is unpaid, and
-# the generated `Deploy to dev2` workflow is an Action: it only ssh-es in and runs
-# `~/www/<site>/deploy-app.sh <sha>`. This does the same from the box itself.
-# Every run, for each /home/anthony/www/<site>/deploy.env whose REPO is a private
-# repo, it reads the tip of the default branch with `git ls-remote` (the site's
-# own deploy key, the same one deploy-app.sh clones with) and, when that is not
-# what .deploy-state says is deployed, runs deploy-app.sh on it in the background.
+# Any merge to a site's default branch is deployed. The generated `Deploy to
+# dev2` workflow used to do that, and it is an Action: it only ssh-es in and runs
+# `~/www/<site>/deploy-app.sh <sha>`. Actions cannot run for private repos while
+# the org bill is unpaid, and since the org was locked (2026-12-28) it cannot run
+# for public ones either, so this does the same from the box itself.
+#
+# Every run, for each /home/anthony/www/<site>/deploy.env with a REPO, it reads
+# the tip of the default branch with `git ls-remote` (the site's own deploy key,
+# the same one deploy-app.sh clones with) and, when that is not what
+# .deploy-state says is deployed, runs deploy-app.sh on it in the background.
 # deploy-app.sh queues itself through deploy-gate, so a burst of merges still
-# builds three at a time.
+# builds three at a time, and a pass starts at most DEPLOY_POLL_MAX_START
+# (default 2) so a long backlog drains instead of landing at once.
 #
 #   deploy-poll.sh            one pass (cron: every 2 minutes)
 #   deploy-poll.sh --dry-run  print what it would deploy
 #   deploy-poll.sh --status   one line per polled site
+#
+# What it leaves alone, and says so in --status:
+#   - a site whose containers are not running. Stopped stacks on this box are
+#     stopped on purpose, and a deploy would start one.
+#   - a prebuilt-image site (IMAGE_REPO) whose image for the new commit is not
+#     on this box. Nothing is ever built here for those; once someone loads
+#     <IMAGE_REPO>:<sha>, the next pass deploys it.
+#   - a public repo whose own `Deploy to dev2` run for that commit is queued,
+#     running or succeeded. A run GitHub refused to start counts as no run, so
+#     when Actions works again the workflow deploys and this stands back,
+#     rather than both building every merge.
 #
 # A site whose workflow did more after the deploy keeps that in an executable
 # ~/www/<site>/post-deploy.sh, run once deploy-app.sh succeeds.
@@ -23,9 +38,6 @@
 # broken main costs one build, not one every two minutes. Logs:
 # ~/.local/state/deploy-poll/<site>.log; the run log is poll.log beside them.
 #
-# Public repos are left to their Actions workflow, which still runs free; polling
-# them as well would build every merge twice.
-#
 set -uo pipefail
 # cron starts with PATH=/usr/bin:/bin, where neither gh nor the mise shims are.
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:$PATH"
@@ -33,6 +45,7 @@ export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:$PATH
 WWW=${WWW:-/home/anthony/www}
 STATE_DIR=${STATE_DIR:-$HOME/.local/state/deploy-poll}
 OWNERS=${DEPLOY_POLL_OWNERS:-profullstack}
+MAX_START=${DEPLOY_POLL_MAX_START:-2}
 mkdir -p "$STATE_DIR"
 
 mode=run
@@ -75,12 +88,41 @@ slug_of() { sed -E 's#^(git@[^:]+:|https://github\.com/)##; s#\.git$##' <<<"$1";
 private=$(private_list)
 [ -n "$private" ] || { log "no private repo list (gh failed and no cache); nothing polled"; exit 1; }
 
+# Directories whose compose stack has a container up, asked once a pass. If
+# docker cannot be asked, no site is treated as stopped: a deploy that should
+# have waited is better than a box that silently stops deploying.
+RUNNING_KNOWN=0
+if RUNNING=$(docker ps --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null); then RUNNING_KNOWN=1; fi
+stack_running() { [ "$RUNNING_KNOWN" = 0 ] || grep -qxF "$WWW/$1" <<<"$RUNNING"; }
+
+# Does GitHub's own deploy job have this commit in hand (queued, running or
+# done)? A refused run is completed/failure and counts as no.
+actions_deploying() { # owner/name sha
+  local n
+  n=$(gh api "repos/$1/actions/runs?head_sha=$2&per_page=30" \
+        --jq '[.workflow_runs[] | select(.name == "Deploy to dev2") | select(.status != "completed" or .conclusion == "success")] | length' 2>/dev/null) || return 1
+  [ "${n:-0}" -gt 0 ]
+}
+
+# Why this site is not deployed right now, or nothing.
+hold_reason() { # site slug tip env
+  local image
+  stack_running "$1" || { echo "stopped, left alone"; return; }
+  image=$(sed -nE 's/^IMAGE_REPO=["'\'']?([^"'\'']*)["'\'']?$/\1/p' "$4" | tail -1)
+  if [ -n "$image" ] && ! docker image inspect "$image:$3" >/dev/null 2>&1; then
+    echo "needs image $image:${3:0:8}"; return
+  fi
+  if ! grep -qxiF "$2" <<<"$private" && actions_deploying "$2" "$3"; then
+    echo "left to GitHub Actions"; return
+  fi
+}
+started=0
+
 for env in "$WWW"/*/deploy.env; do
   site=$(basename "$(dirname "$env")")
   repo=$(sed -nE 's/^REPO=["'\'']?([^"'\'']*)["'\'']?$/\1/p' "$env" | tail -1)
   [ -n "$repo" ] || continue
   slug=$(slug_of "$repo")
-  grep -qxiF "$slug" <<<"$private" || continue
 
   # Only sites that have been deployed once; a half-provisioned one is dev2-site's job.
   state="$WWW/$site/.deploy-state"
@@ -95,6 +137,10 @@ for env in "$WWW"/*/deploy.env; do
     s=current; [ -z "$tip" ] && s=unreachable
     [ -n "$tip" ] && [ "$tip" != "$deployed" ] && s=behind
     [ -n "$tip" ] && [ "$tip" = "$failed" ] && s="failed (waiting for a new commit)"
+    if [ "$s" = behind ]; then
+      why=$(hold_reason "$site" "$slug" "$tip" "$env")
+      [ -n "$why" ] && s="behind ($why)"
+    fi
     printf '%-36s %-8.8s %-8.8s %s\n' "$site" "$deployed" "$tip" "$s"
     continue
   fi
@@ -102,6 +148,15 @@ for env in "$WWW"/*/deploy.env; do
   if [ -z "$tip" ]; then log "$site: ls-remote $slug failed"; continue; fi
   [ "$tip" = "$deployed" ] && continue
   [ "$tip" = "$failed" ] && continue
+  why=$(hold_reason "$site" "$slug" "$tip" "$env")
+  if [ -n "$why" ]; then
+    [ "$mode" = dry ] && echo "would hold $site $slug ${deployed:0:8} -> ${tip:0:8}: $why"
+    continue
+  fi
+  # A site already deploying is not a new start (and must not use up the pass's starts).
+  if ! ( exec 8>"$STATE_DIR/$site.lock"; flock -n 8 ) 2>/dev/null; then continue; fi
+  if [ "$mode" = run ] && [ "$started" -ge "$MAX_START" ]; then continue; fi
+  started=$((started + 1))
 
   if [ "$mode" = dry ]; then echo "would deploy $site $slug ${deployed:0:8} -> ${tip:0:8}"; continue; fi
 
