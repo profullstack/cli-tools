@@ -59,6 +59,7 @@ WWW = E("WWW", "/home/anthony/www")
 MAX_MB = int(E("C0GIT_MAX_MB", "102400"))
 C0_LIMIT_MB = int(E("C0GIT_C0_LIMIT_MB", "1024"))  # MAX_REPO_BYTES in c0mpute: a gateway holds a push whole
 MIN_FREE_GB = int(E("C0GIT_MIN_FREE_GB", "30"))
+PUSH_TIMEOUT = int(E("C0GIT_PUSH_TIMEOUT", "600"))
 JOBS = int(E("C0GIT_JOBS", "6"))
 GITHUB = E("C0GIT_GITHUB", "https://github.com")  # tests point it at a directory
 C0_URL = E("C0GIT_C0_URL", "")                    # likewise; default c0mpute://<key>
@@ -199,7 +200,7 @@ class Repo:
                self.git("fetch", "-q", "--no-tags", remote, f"+refs/heads/{self.branch}:refs/remotes/{remote}/{self.branch}", timeout=1800, env=self.env)[0] == 0
 
     def push(self, remote, oid):
-        rc, _, err = self.git("push", remote, f"{oid}:refs/heads/{self.branch}", timeout=1800, env=self.env)
+        rc, _, err = self.git("push", remote, f"{oid}:refs/heads/{self.branch}", timeout=PUSH_TIMEOUT, env=self.env)
         if rc == 0:  # a tag that moved is that tag's problem, not the branch's
             self.git("push", "-q", remote, "--tags", timeout=1800, env=self.env)
             return ""
@@ -247,16 +248,16 @@ class Repo:
                 if have != tip and not (side == "github" and not gh):
                     print(f"would push {self.id} {have[:8] or '-'} -> {tip[:8]} to {side}")
             return "dry"
+        # First, because a busy gateway can hold a push for minutes and must not hold up a
+        # deploy (2026-12-30: 10 merges waited on one). Being ahead then, every pass tries
+        # the push again until c0mpute has it.
+        self.git("update-ref", ref, tip)
         if c0 != tip:
             err = self.push("c0mpute", tip)
-            # A busy gateway must not hold up a deploy (2026-12-30: 10 merges waited on one):
-            # the hub moves on, and as it is then ahead, every pass tries this push again.
-            self.git("update-ref", ref, tip)
             if err:
                 log(f"{self.id}: push to c0mpute failed, will retry: {err}")
                 return self.save("c0mpute-push-failed", **({"gh": gh} if gh else {}))
             log(f"{self.id}: {tip[:8]} -> c0mpute")
-        self.git("update-ref", ref, tip)
         self.save("ok", c0=tip)
         if gh and gh != tip and not self.archived:
             err = self.push("github", tip)
