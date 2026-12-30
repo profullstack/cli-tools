@@ -201,7 +201,8 @@ def install(quiet=False, conf=MAP_CONF):
     """On the box, as root. Never leaves nginx with a map it refuses, and never writes a map when
     the template cannot be read (the old one stays)."""
     say = (lambda m: None) if quiet else (lambda m: print(m, flush=True))
-    body = nginx_map(load_template())
+    template = load_template()
+    body = nginx_map(template)
     try:
         with open(conf) as f:
             old = f.read()
@@ -227,7 +228,7 @@ def install(quiet=False, conf=MAP_CONF):
         print(f"nginx -t refused the new map; the previous one is back:\n{t.stderr}", file=sys.stderr)
         return 1
     subprocess.run(["systemctl", "reload", "nginx"], check=True)
-    print(f"{conf}: updated ({body.count(chr(10)) - 6} hosts), nginx reloaded", flush=True)
+    print(f"{conf}: updated ({len(host_tags(template))} host patterns), nginx reloaded", flush=True)
     return 0
 
 
