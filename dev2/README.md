@@ -250,6 +250,28 @@ deploy-poll.sh --dry-run   what one pass would deploy, and what it would hold
 
 Logs: `~/.local/state/deploy-poll/poll.log` and `<site>.log`.
 
+## Images without Actions: `site-auto-image.sh`
+
+A prebuilt-image site waits in `deploy-poll.sh` until `<IMAGE_REPO>:<sha>` is on the
+box, and CI, which used to build it, cannot run. `dev2/site-auto-image.sh` (cron on
+dev2, every 3 minutes, as `anthony`) builds the tip of the default branch for
+coinpayportal.com and threatcrush.com on `stor1` (then `inference.vienna`), runs the
+workflow's smoke test, and tags the image here; `deploy-poll.sh` ships it.
+To add a site, add it to `SITES` and `site_config` in the script.
+
+It holds a merge that adds a file under `supabase/migrations`: nothing applies
+migrations by itself. Apply them, then `--migrated <site>`. A commit that failed
+twice waits for a newer one or `--retry <site>`.
+
+```
+site-auto-image.sh --status            live, tip, failures, and why a site is held
+site-auto-image.sh --migrated <site>   the tip's migrations are applied: build it
+site-auto-image.sh --retry <site>      try a commit that failed twice again
+```
+
+The result is also a `dev2/image` commit status. Logs:
+`~/.local/state/site-auto-image/run.log` and `<site>.log`.
+
 ## Every repo on c0mpute git as well: `c0mpute-git-mirror.sh`
 
 GitHub is where the repos were; c0mpute git is where they also live now, so
