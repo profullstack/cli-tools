@@ -17,6 +17,10 @@
 # applies migrations by itself and code must not run against a schema it does not
 # have. Apply them, then --migrated.
 #
+# c0mpute.com tells every node which version is the latest, so its tip is HELD
+# until the release it names is public. The image takes the c0mpute program from
+# that release instead of compiling Rust.
+#
 # When neither dependencies nor the Dockerfile changed since the live commit, a
 # site in "layer" mode ships only .next and the changed files, on top of the live
 # image (coinpayportal.com's whole image is over 6 GB). Otherwise, and once the
@@ -36,11 +40,13 @@ MAX_LAYERS=${MAX_LAYERS:-90}   # Docker refuses an image past 127
 MIN_FREE_GB=${MIN_FREE_GB:-25} # on this box, before an image is loaded
 mkdir -p "$ST"
 
-SITES=(coinpayportal.com threatcrush.com)
-# Per site: MODE (layer|full), build arg names (GitHub repository variables, all
-# public NEXT_PUBLIC_* values), and the smoke test its workflow ran.
+SITES=(coinpayportal.com threatcrush.com pairux.com installer.pairux.com crawlproof.com c0mpute.com)
+# Per site, as in its deploy workflow: MODE (layer|full), build CONTEXT and
+# DOCKERFILE, build arg names (GitHub repository variables, all public
+# NEXT_PUBLIC_* values), the SMOKE test, where a new file means a MIGRATION, and
+# RELEASE=1 for the c0mpute release rule above.
 site_config() {
-  ARGS=(); MODE=full
+  ARGS=(); MODE=full; CONTEXT=.; DOCKERFILE=Dockerfile; MIGRATIONS=supabase/migrations; RELEASE=0
   case $1 in
     coinpayportal.com)
       MODE=layer
@@ -48,6 +54,19 @@ site_config() {
       SMOKE='test -x /entrypoint.sh && test -s /app/.next/BUILD_ID && command -v tor' ;;
     threatcrush.com)
       SMOKE='test -f apps/web/server.js && test -s apps/web/public/install.sh' ;;
+    pairux.com)
+      DOCKERFILE=apps/web/Dockerfile
+      ARGS=(NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_APP_URL)
+      SMOKE='test -f apps/web/server.js && test -d apps/web/.next/static' ;;
+    installer.pairux.com) # same repo as pairux.com; it has no database
+      CONTEXT=apps/installer; DOCKERFILE=apps/installer/Dockerfile; MIGRATIONS=""
+      SMOKE='test -f dist/server.js && test -d scripts' ;;
+    crawlproof.com)
+      ARGS=(NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY)
+      SMOKE='test -f server.js && test -d worker && test -d .next/static' ;;
+    c0mpute.com)
+      DOCKERFILE=.nixpacks/Dockerfile; MIGRATIONS=""; RELEASE=1
+      SMOKE='/usr/local/bin/c0mpute --version && test -s apps/web/.next/BUILD_ID' ;;
     *) return 1 ;;
   esac
 }
@@ -68,7 +87,18 @@ load_site() {
   FAILS=$(cat "$ST/$1.$SHA.fails" 2>/dev/null || echo 0)
 }
 have_image() { docker image inspect "$IMAGE:$1" >/dev/null 2>&1; }
-new_migrations() { git -C "$REPO" diff --name-only --diff-filter=ACMR "$LIVE" "$SHA" -- supabase/migrations; }
+new_migrations() { [ -z "$MIGRATIONS" ] || git -C "$REPO" diff --name-only --diff-filter=ACMR "$LIVE" "$SHA" -- "$MIGRATIONS"; }
+# The versions the c0mpute tip names: the workspace's, and the one the site serves.
+crate_version() { git -C "$REPO" show "$SHA:Cargo.toml" | sed -nE 's/^version = "([0-9][^"]*)".*/\1/p' | sed -n 1p; }
+site_version() { git -C "$REPO" show "$SHA:apps/web/src/app/releases/latest.json/route.ts" | sed -nE 's/^const FALLBACK_VERSION = "([0-9][^"]*)".*/\1/p'; }
+PROGRAM=c0mpute-linux-x86_64.tar.gz
+unreleased() { # first of those versions without a public release holding the program
+  local v
+  for v in "$(crate_version)" "$(site_version)"; do
+    [ -n "$v" ] || { echo "unknown version"; return; }
+    [ "$(gh release view "v$v" -R "$SLUG" --json isDraft,assets -q "(.isDraft|not) and any(.assets[]; .name==\"$PROGRAM\")" 2>/dev/null)" = true ] || { echo "v$v"; return; }
+  done
+}
 # Why this tip is not built, or nothing.
 hold() { # site
   [ "$SHA" != "$LIVE" ] || { echo current; return; }
@@ -77,10 +107,11 @@ hold() { # site
   if [ ! -e "$ST/$1.$SHA.migrated" ] && [ -n "$(new_migrations)" ]; then
     echo "held: apply $(new_migrations | xargs -n1 basename | tr '\n' ' ')then --migrated $1"; return
   fi
+  if [ "$RELEASE" = 1 ] && [ -n "$(unreleased)" ]; then echo "held: $(unreleased) is not released yet"; return; fi
   [ "$FAILS" -lt 2 ] || echo "held: failed twice, --retry $1"
 }
 # On the commit, where the refused Action's result used to be.
-status() { gh api -X POST "repos/$SLUG/statuses/$SHA" -f state="$1" -f context=dev2/image -f description="${2:0:138}" >/dev/null 2>&1 || true; }
+status() { gh api -X POST "repos/$SLUG/statuses/$SHA" -f state="$1" -f context="dev2/image $SITE" -f description="${2:0:138}" >/dev/null 2>&1 || true; }
 
 full_needed() {
   [ "$MODE" = layer ] && have_image "$LIVE" || return 0
@@ -109,20 +140,29 @@ build() { # full
   fi
   # A fresh directory each time: a leftover file must not end up in the build.
   ssh "$BOX" "rm -rf \"\${HOME:?}/scratch/site-auto-image/${SITE:?}\" && mkdir -p ~/$d/src" </dev/null
-  git -C "$REPO" archive "$SHA" | zstd -q -3 | ssh "$BOX" "zstd -dc | tar -xf - -C ~/$d/src"
+  git -C "$REPO" archive "$SHA" | zstd -q -3 | ssh "$BOX" "umask 022; zstd -dc | tar -xf - -C ~/$d/src"
   ssh "$BOX" "cat > ~/$d/args" <"$CTX/args"
-  timeout 90m ssh "${SSH_OPTS[@]}" "$BOX" "D=$d SHA=$SHA FULL=$full IMAGE=$IMAGE TAG=$TAG SLUG=$SLUG SITE=$SITE bash -s" <<'R'
+  if [ "$RELEASE" = 1 ]; then
+    a="v$(crate_version)"; mkdir "$CTX/rel"
+    gh release download "$a" -R "$SLUG" -D "$CTX/rel" -p "$PROGRAM"
+    [ "sha256:$(sha256sum <"$CTX/rel/$PROGRAM" | cut -d' ' -f1)" = \
+      "$(gh release view "$a" -R "$SLUG" --json assets -q ".assets[]|select(.name==\"$PROGRAM\").digest")" ]
+    # Stands in for the Dockerfile's rustbuild stage.
+    ssh "$BOX" "umask 022; mkdir -p ~/$d/rustbuild/src/target/release && tar -xzf - -C ~/$d/rustbuild/src/target/release c0mpute" <"$CTX/rel/$PROGRAM"
+  fi
+  timeout 90m ssh "${SSH_OPTS[@]}" "$BOX" "D=$d SHA=$SHA FULL=$full IMAGE=$IMAGE TAG=$TAG SLUG=$SLUG SITE=$SITE CONTEXT=$CONTEXT DOCKERFILE=$DOCKERFILE bash -s" <<'R'
 set -euo pipefail
 umask 022
 cd ~/"$D"
 a=(--progress plain --platform linux/amd64 --provenance=false)
 while IFS= read -r l; do a+=(--build-arg "$l"); done < args
+[ ! -d rustbuild ] || a+=(--build-context rustbuild=rustbuild)
 if [ "$FULL" = 1 ]; then
-  nice -n 10 docker buildx build "${a[@]}" -t "$IMAGE:$TAG" --load \
+  nice -n 10 docker buildx build "${a[@]}" -f "src/$DOCKERFILE" -t "$IMAGE:$TAG" --load \
     --label "org.opencontainers.image.source=https://github.com/$SLUG" \
     --label "org.opencontainers.image.revision=$SHA" \
     --label "org.opencontainers.image.url=https://$SITE" \
-    --label "io.profullstack.built-by=site-auto-image" src
+    --label "io.profullstack.built-by=site-auto-image" "src/$CONTEXT"
 else
   { cat src/Dockerfile; printf '\nFROM scratch AS nextout\nCOPY --from=0 /app/.next /.next\n'; } > Dockerfile.next
   nice -n 10 docker buildx build "${a[@]}" -f Dockerfile.next --target nextout --output type=local,dest=out src
@@ -157,6 +197,11 @@ DOCKER
   fi
   [ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:$TAG")" = "$SHA" ]
   docker run --rm --network none --entrypoint sh "$IMAGE:$TAG" -c "$SMOKE"
+  # An app that does not run as root must be able to read what root owns: a build
+  # box with a private umask once made images that died on their own public/.
+  a=$(docker run --rm --network none --user 0 --entrypoint find "$IMAGE:$TAG" /app -name node_modules -prune -o \
+        -user 0 \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print | head -5)
+  [ -z "$a" ] || { echo "not readable by the app's user:"; echo "$a"; exit 1; }
   docker tag "$IMAGE:$TAG" "$IMAGE:$SHA"
 }
 
