@@ -140,7 +140,7 @@ build() { # full
   fi
   # A fresh directory each time: a leftover file must not end up in the build.
   ssh "$BOX" "rm -rf \"\${HOME:?}/scratch/site-auto-image/${SITE:?}\" && mkdir -p ~/$d/src" </dev/null
-  git -C "$REPO" archive "$SHA" | zstd -q -3 | ssh "$BOX" "zstd -dc | tar -xf - -C ~/$d/src"
+  git -C "$REPO" archive "$SHA" | zstd -q -3 | ssh "$BOX" "umask 022; zstd -dc | tar -xf - -C ~/$d/src"
   ssh "$BOX" "cat > ~/$d/args" <"$CTX/args"
   if [ "$RELEASE" = 1 ]; then
     a="v$(crate_version)"; mkdir "$CTX/rel"
@@ -148,7 +148,7 @@ build() { # full
     [ "sha256:$(sha256sum <"$CTX/rel/$PROGRAM" | cut -d' ' -f1)" = \
       "$(gh release view "$a" -R "$SLUG" --json assets -q ".assets[]|select(.name==\"$PROGRAM\").digest")" ]
     # Stands in for the Dockerfile's rustbuild stage.
-    ssh "$BOX" "mkdir -p ~/$d/rustbuild/src/target/release && tar -xzf - -C ~/$d/rustbuild/src/target/release c0mpute" <"$CTX/rel/$PROGRAM"
+    ssh "$BOX" "umask 022; mkdir -p ~/$d/rustbuild/src/target/release && tar -xzf - -C ~/$d/rustbuild/src/target/release c0mpute" <"$CTX/rel/$PROGRAM"
   fi
   timeout 90m ssh "${SSH_OPTS[@]}" "$BOX" "D=$d SHA=$SHA FULL=$full IMAGE=$IMAGE TAG=$TAG SLUG=$SLUG SITE=$SITE CONTEXT=$CONTEXT DOCKERFILE=$DOCKERFILE bash -s" <<'R'
 set -euo pipefail
@@ -197,6 +197,11 @@ DOCKER
   fi
   [ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:$TAG")" = "$SHA" ]
   docker run --rm --network none --entrypoint sh "$IMAGE:$TAG" -c "$SMOKE"
+  # An app that does not run as root must be able to read what root owns: a build
+  # box with a private umask once made images that died on their own public/.
+  a=$(docker run --rm --network none --user 0 --entrypoint find "$IMAGE:$TAG" /app -name node_modules -prune -o \
+        -user 0 \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print | head -5)
+  [ -z "$a" ] || { echo "not readable by the app's user:"; echo "$a"; exit 1; }
   docker tag "$IMAGE:$TAG" "$IMAGE:$SHA"
 }
 
