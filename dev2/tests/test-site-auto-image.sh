@@ -35,4 +35,16 @@ want 'held: apply 1_x.sql'
 "$root/site-auto-image.sh" --migrated "$site" >/dev/null; want 'to build'
 g checkout -q --orphan other; g commit -qm unrelated; g branch -f master other; g checkout -q master; sync
 want 'held: tip does not contain the live commit'
-echo "PASS: builds a new tip; holds unapplied migrations, repeated failures and unrelated history"
+
+# c0mpute.com: held until the version it names has a public release.
+site=c0mpute.com; repo="$HOME/.cache/c0mpute-git-mirror/profullstack/c0mpute.git"; mkdir -p "$WWW/$site"
+git init -q -b master "$repo.work"; mkdir -p "$repo.work/apps/web/src/app/releases/latest.json"
+bump() { printf '[workspace.package]\nversion = "%s"\n' "$1" >"$repo.work/Cargo.toml"; echo "const FALLBACK_VERSION = \"$1\";" >"$repo.work/apps/web/src/app/releases/latest.json/route.ts"; g add -A; g commit -qm "$1"; sync; }
+bump 1.0.0
+printf 'REPO=%s\nIMAGE_REPO=ghcr.io/example/c0\n' "$repo" >"$WWW/$site/deploy.env"
+echo "DEPLOYED_SHA=$(g rev-parse HEAD)" >"$WWW/$site/.deploy-state"
+printf '#!/bin/sh\ncase "$*" in "release view v1.0.0 "*) echo true;; "release view v1.0.2 "*) echo false;; "release view"*) exit 1;; esac\n' >"$HOME/.local/bin/gh"
+echo x >"$repo.work/x"; g add -A; g commit -qm web; sync; want 'to build'
+bump 1.0.1; want 'held: v1.0.1 is not released yet'   # no release
+bump 1.0.2; want 'held: v1.0.2 is not released yet'   # a draft, or without the program
+echo "PASS: builds a new tip; holds unapplied migrations, unreleased c0mpute versions, repeated failures and unrelated history"
