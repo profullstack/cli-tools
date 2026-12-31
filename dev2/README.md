@@ -377,3 +377,10 @@ check and rollback remain in effect. Ensure the CI image exists before
 provisioning a site into prebuilt mode; a missing image must never trigger a
 local build. Apply the generated configuration through the standard
 `dev2-site provision <site>` on the authorized provisioner.
+
+## Sites that moved off dev2
+
+`remote-deploy-poll.sh` (cron every 5 minutes, installed as `~/.local/bin/remote-deploy-poll`)
+deploys each merge of the sites that run on seed.vienna: brisk.news, c0ncerts.com, icemap.app,
+saasrow.com and weedforcrypto.com. `--status` lists live, tip and holds. Their `deploy-app.sh`
+must include `docker-compose.vienna.yml`, or the app loses its tailnet port and the site goes down.
