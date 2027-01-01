@@ -8,12 +8,17 @@ import {
   channelOf,
   delta,
   formatReport,
+  payerKind,
   previousSnapshot,
+  realTraffic,
+  realVisitors,
   referrerHost,
   rollChannels,
+  salesFrom,
   saveSnapshot,
   sendsOverDays,
   snapshotFrom,
+  type Payment,
   type Snapshot,
 } from '../src/scorecard.ts';
 
@@ -244,5 +249,70 @@ describe('the report', () => {
     const text = formatReport(built, before);
     expect(text).toMatch(/\(\+100%\)/);
     expect(text).not.toMatch(/First run/);
+  });
+});
+
+describe('real visitors', () => {
+  it('counts engaged visitors, not every id the tracker called human', () => {
+    const real = realTraffic([
+      { site: 'p0dcasters.com', human: 168109, engaged: 1028, engagedMulti: 83 },
+      { site: 'c0mpute.com', human: 2025, engaged: 1629, engagedMulti: 472 },
+    ]);
+    expect(real.visitors).toBe(1028 + 1629);
+    expect(real.trackerIds).toBe(168109 + 2025);
+    expect(real.sites[0]!.site).toBe('c0mpute.com');
+  });
+
+  it('drops a swarm that fakes the engaged flag to its multi-page visitors', () => {
+    expect(realVisitors({ engaged: 126915, engagedMulti: 53 })).toEqual({ real: 53, swarm: true });
+    expect(realVisitors({ engaged: 1326, engagedMulti: 106 })).toEqual({ real: 1326, swarm: false });
+    expect(realVisitors({ engaged: 200, engagedMulti: 0 })).toEqual({ real: 200, swarm: false });
+  });
+});
+
+describe('sales', () => {
+  const hosts = ['smshub.dev', 'infernetprotocol.com'];
+  const pay = (over: Partial<Payment>): Payment => ({ rail: 'crypto', d: '2026-12-30', amt: 5, biz: 'smshub.dev', prop: 'smshub.dev', payer: '', merchant: 'anthony@profullstack.com', ...over });
+
+  it('tells customers from us and from payments with no payer', () => {
+    expect(payerKind('kravtima2005@gmail.com', hosts)).toBe('outside');
+    expect(payerKind('anthony@profullstack.com', hosts)).toBe('ours');
+    expect(payerKind('11bf4e4a@users.infernetprotocol.com', hosts)).toBe('unknown');
+    expect(payerKind('', hosts)).toBe('unknown');
+  });
+
+  it('counts only outside payments to our own merchants in the window', () => {
+    const sales = salesFrom(
+      [
+        pay({ payer: 'a@gmail.com' }),
+        pay({ payer: 'a@gmail.com', rail: 'paypal', d: '2026-12-31' }),
+        pay({ payer: 'anthony@profullstack.com', amt: 100, prop: 'infernetprotocol.com' }),
+        pay({ payer: '', amt: 1.02, biz: 'bittorrented.com', prop: '' }),
+        pay({ payer: 'b@gmail.com', merchant: 'someone@else.com', biz: 'their shop', prop: '' }),
+        pay({ payer: 'c@gmail.com', d: '2027-01-01' }),
+      ],
+      hosts,
+      '2026-12-25',
+      '2026-12-31',
+    );
+    expect(sales.outsideUsd).toBe(10);
+    expect(sales.outsideCount).toBe(2);
+    expect(sales.buyers).toBe(1);
+    expect(sales.oursUsd).toBe(100);
+    expect(sales.unknownUsd).toBe(1.02);
+    expect(sales.list[0]).toMatchObject({ d: '2026-12-31', what: 'smshub.dev', rail: 'paypal' });
+  });
+
+  it('puts real visitors and sales at the top of the report', () => {
+    const snapshot = snapshotFrom(null, null, {
+      real: realTraffic([{ site: 'smshub.dev', human: 1199, engaged: 769, engagedMulti: 466 }]),
+      sales: salesFrom([pay({ payer: 'a@gmail.com' })], hosts, '2026-12-25', '2026-12-31'),
+      window: { from: '2026-12-25', to: '2026-12-31' },
+    });
+    const report = formatReport(snapshot, null);
+    expect(report).toContain('real visitors 769');
+    expect(report).toContain('tracker ids   1,199');
+    expect(report).toContain('sales         $5.00 from 1 outside customer');
+    expect(report).toContain('1 customer per 769 real visitors');
   });
 });

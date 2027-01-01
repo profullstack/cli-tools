@@ -95,12 +95,140 @@ export function acquired(channels: Record<Channel, number>): number {
   return CHANNELS.filter((channel) => channel !== 'internal').reduce((sum, channel) => sum + channels[channel], 0);
 }
 
+/* ---------------------------------------------------------- real visitors */
+
+/**
+ * Real visitors: the human visitors whose browser showed a person was there.
+ *
+ * Until 2027-01-01 the headline was crawlproof's "visitors", every visitor id
+ * the tracker did not catch as a bot. That week it read 343,353, and Anthony
+ * asked how 500k visitors a month made zero sales. It did not: p0dcasters.com
+ * had 168,109 such ids and 166,332 were one page view and nothing else, a
+ * crawler opening each page in a fresh browser with a current Chrome user
+ * agent. The tracker's `engaged` flag (real input, or the page visible and
+ * focused for 10 seconds, never under webdriver) is the presence signal.
+ *
+ * One swarm fakes that too: r4ck.dev had 126,915 engaged ids and 53 of them
+ * viewed a second page. A site with SWARM_MIN or more engaged visitors of whom
+ * under SWARM_MULTI view a second page is that swarm, and counts only its
+ * multi-page visitors. Real sites sit at 7-70%.
+ *
+ * The same rule lives in profullstack/scripts lib/nightly-kit.mjs, which the
+ * nightly emails use; change both or neither.
+ */
+export const SWARM_MIN = 500;
+export const SWARM_MULTI = 0.02;
+
+export function realVisitors({ engaged = 0, engagedMulti = 0 }: { engaged?: number; engagedMulti?: number }): { real: number; swarm: boolean } {
+  const e = Number(engaged) || 0;
+  const m = Number(engagedMulti) || 0;
+  if (e >= SWARM_MIN && m < e * SWARM_MULTI) return { real: m, swarm: true };
+  return { real: e, swarm: false };
+}
+
+/** One site's visitor counts for the window, as the tracker rollup gives them. */
+export interface SiteVisitors {
+  site: string;
+  human: number;
+  engaged: number;
+  engagedMulti: number;
+}
+
+export interface RealTraffic {
+  visitors: number;
+  trackerIds: number;
+  sites: Array<{ site: string; real: number; trackerIds: number; swarm: boolean }>;
+}
+
+export function realTraffic(rows: readonly SiteVisitors[]): RealTraffic {
+  const sites = rows
+    .map((row) => ({ site: row.site, trackerIds: Number(row.human) || 0, ...realVisitors(row) }))
+    .sort((a, b) => b.real - a.real);
+  return {
+    visitors: sites.reduce((sum, site) => sum + site.real, 0),
+    trackerIds: sites.reduce((sum, site) => sum + site.trackerIds, 0),
+    sites,
+  };
+}
+
+/* ------------------------------------------------------------------ sales */
+
+/** An address that is us, not a customer. */
+export const OURS_EMAIL = /(@([a-z0-9-]+\.)*profullstack\.com$|^ettinger@gmail\.com$|^riotcoder|^chovy@)/i;
+
+/**
+ * Who paid: `ours`, `unknown` (no email, or a placeholder such as
+ * <account-id>@users.<our site>), or `outside`. Only `outside` is a sale
+ * (the cfo rule: revenue is money an outside customer paid).
+ */
+export function payerKind(email: string | null | undefined, ourHosts: readonly string[] = []): 'outside' | 'unknown' | 'ours' {
+  const address = String(email ?? '').trim().toLowerCase();
+  if (!address.includes('@')) return 'unknown';
+  if (OURS_EMAIL.test(address)) return 'ours';
+  const domain = address.split('@').pop() ?? '';
+  if (ourHosts.some((host) => domain === host || domain.endsWith(`.${host}`))) return 'unknown';
+  return 'outside';
+}
+
+/** One settled CoinPay payment (any rail), as the CoinPay database gives it. */
+export interface Payment {
+  rail: string;
+  d: string;
+  amt: number;
+  biz: string;
+  prop: string;
+  payer: string;
+  merchant: string;
+}
+
+export interface Sales {
+  outsideUsd: number;
+  outsideCount: number;
+  buyers: number;
+  unknownUsd: number;
+  unknownCount: number;
+  oursUsd: number;
+  oursCount: number;
+  /** The outside sales, newest first: what, how much. */
+  list: Array<{ d: string; what: string; usd: number; rail: string }>;
+}
+
+/**
+ * Money our own products took in the window, split by who paid. Payments to
+ * merchants that are not us are CoinPay's customers' sales, not ours, and
+ * are left out.
+ */
+export function salesFrom(payments: readonly Payment[], ourHosts: readonly string[], from: string, to: string): Sales {
+  const mine = payments.filter((p) => p.d >= from && p.d <= to && payerKind(p.merchant, ourHosts) === 'ours');
+  const of = (kind: string) => mine.filter((p) => payerKind(p.payer, ourHosts) === kind);
+  const total = (list: readonly Payment[]) => Math.round(list.reduce((sum, p) => sum + (Number(p.amt) || 0), 0) * 100) / 100;
+  const outside = of('outside');
+  return {
+    outsideUsd: total(outside),
+    outsideCount: outside.length,
+    buyers: new Set(outside.map((p) => p.payer)).size,
+    unknownUsd: total(of('unknown')),
+    unknownCount: of('unknown').length,
+    oursUsd: total(of('ours')),
+    oursCount: of('ours').length,
+    list: [...outside]
+      .sort((a, b) => b.d.localeCompare(a.d))
+      .map((p) => ({ d: p.d, what: p.prop || p.biz.split(':')[0] || p.biz, usd: Number(p.amt) || 0, rail: p.rail })),
+  };
+}
+
 /* --------------------------------------------------------------- snapshots */
 
 export interface Snapshot {
   at: string;
   rangeDays: number;
   traffic: { visitors: number; pageviews: number; sites: number; reporting: number };
+  /** Real visitors (see realVisitors); null when the tracker database was unreadable. */
+  real?: RealTraffic | null;
+  /** Outside sales across our products; null when CoinPay was unreadable. */
+  sales?: Sales | null;
+  /** The UTC days real visitors and sales cover. */
+  window?: { from: string; to: string } | null;
   channels: Record<Channel, number>;
   topSites: Array<{ site: string; visitors: number }>;
   ads: { impressions: number; clicks: number; spentUsd: number; earnedUsd: number };
@@ -135,7 +263,13 @@ export function sendsOverDays(perDay: MynaJson['perDay'], days: number): { sent:
 export function snapshotFrom(
   crawlproof: CrawlproofJson | null,
   myna: MynaJson | null,
-  { rangeDays = 7, now = new Date() }: { rangeDays?: number; now?: Date } = {},
+  {
+    rangeDays = 7,
+    now = new Date(),
+    real = null,
+    sales = null,
+    window = null,
+  }: { rangeDays?: number; now?: Date; real?: RealTraffic | null; sales?: Sales | null; window?: { from: string; to: string } | null } = {},
 ): Snapshot {
   const notes: string[] = [];
   const sites = crawlproof?.sites ?? [];
@@ -147,6 +281,8 @@ export function snapshotFrom(
 
   if (!crawlproof) notes.push('crawlproof returned nothing, so traffic and ads are missing from this report.');
   if (!myna) notes.push('myna returned nothing, so posting is missing from this report.');
+  if (!real) notes.push('the tracker database was unreadable, so real visitors are missing; the visitor line is the raw tracker count.');
+  if (!sales) notes.push('CoinPay was unreadable, so sales are missing from this report.');
 
   return {
     at: now.toISOString(),
@@ -176,6 +312,9 @@ export function snapshotFrom(
         }
       : null,
     outreach: null,
+    real,
+    sales,
+    window,
     notes,
   };
 }
@@ -234,15 +373,48 @@ export function formatReport(snapshot: Snapshot, previous: Snapshot | null = nul
   const lines: string[] = [];
   const since = `${snapshot.rangeDays} days to ${snapshot.at.slice(0, 10)}`;
   lines.push(`Fleet scorecard, ${since}`);
+  if (snapshot.window) lines.push(`  real visitors and sales: UTC days ${snapshot.window.from} to ${snapshot.window.to}`);
   lines.push('');
 
   const acquiredNow = acquired(snapshot.channels);
   const acquiredBefore = previous ? acquired(previous.channels) : undefined;
-  lines.push(
-    `  visitors      ${number(snapshot.traffic.visitors)}${delta(snapshot.traffic.visitors, previous?.traffic.visitors)}` +
-      `   across ${snapshot.traffic.reporting || snapshot.traffic.sites} sites`,
-  );
-  lines.push(`  pageviews     ${number(snapshot.traffic.pageviews)}${delta(snapshot.traffic.pageviews, previous?.traffic.pageviews)}`);
+  const real = snapshot.real ?? null;
+  if (real) {
+    const sitesWithPeople = real.sites.filter((site) => site.real > 0).length;
+    const swarmShare = real.trackerIds ? Math.round(((real.trackerIds - real.visitors) / real.trackerIds) * 100) : 0;
+    lines.push(
+      `  real visitors ${number(real.visitors)}${delta(real.visitors, previous?.real?.visitors)}` +
+        `   people whose browser showed someone was there, on ${sitesWithPeople} sites`,
+    );
+    lines.push(
+      `  tracker ids   ${number(real.trackerIds)}   the old "visitors": ${swarmShare}% of it is crawler swarms, not people`,
+    );
+  } else {
+    lines.push(
+      `  visitors      ${number(snapshot.traffic.visitors)}${delta(snapshot.traffic.visitors, previous?.traffic.visitors)}` +
+        `   across ${snapshot.traffic.reporting || snapshot.traffic.sites} sites (raw tracker count, bots included)`,
+    );
+  }
+  const sales = snapshot.sales ?? null;
+  if (sales) {
+    lines.push(
+      `  sales         ${usd(sales.outsideUsd)} from ${sales.buyers} outside customer${sales.buyers === 1 ? '' : 's'}` +
+        `${delta(sales.outsideUsd, previous?.sales?.outsideUsd)}   ${sales.outsideCount} payment${sales.outsideCount === 1 ? '' : 's'}`,
+    );
+    for (const sale of sales.list.slice(0, 6)) {
+      lines.push(`                ${sale.d.slice(5)}  ${sale.what.padEnd(24)} ${usd(sale.usd).padStart(8)}  ${sale.rail}`);
+    }
+    lines.push(
+      `                not sales: ${usd(sales.oursUsd)} our own or test payments (${sales.oursCount}),` +
+        ` ${usd(sales.unknownUsd)} with no payer on record (${sales.unknownCount})`,
+    );
+    if (real && real.visitors) {
+      lines.push(
+        `  conversion    ${sales.buyers ? `1 customer per ${number(Math.round(real.visitors / sales.buyers))} real visitors` : `0 customers from ${number(real.visitors)} real visitors`}`,
+      );
+    }
+  }
+  lines.push(`  pageviews     ${number(snapshot.traffic.pageviews)}${delta(snapshot.traffic.pageviews, previous?.traffic.pageviews)}   tracker count, crawlers included`);
   if (snapshot.posts) {
     lines.push(
       `  posts         ${number(snapshot.posts.sent)} sent${snapshot.posts.failed ? `, ${snapshot.posts.failed} failed` : ''}` +
@@ -263,7 +435,8 @@ export function formatReport(snapshot: Snapshot, previous: Snapshot | null = nul
   const attributed = acquiredNow + snapshot.channels.internal;
   lines.push(`  shares of ${number(attributed)} attributed source events, which the tracker counts per`);
   lines.push('  event rather than per visitor: comparable with each other and week to week,');
-  lines.push('  not with the visitor count above.');
+  lines.push('  not with the visitor count above. Crawlers are in these counts too: a crawler');
+  lines.push('  walking a site\'s own links reads as "referral (ours)".');
   lines.push('');
   const widest = Math.max(...CHANNELS.map((channel) => CHANNEL_LABEL[channel].length), 'acquired'.length);
   const share = (value: number): string => `${String(Math.round((value / Math.max(1, attributed)) * 100)).padStart(3)}%`;
@@ -282,9 +455,20 @@ export function formatReport(snapshot: Snapshot, previous: Snapshot | null = nul
 
   lines.push('');
   lines.push('Busiest properties');
-  for (const site of snapshot.topSites) {
-    if (!site.visitors) continue;
-    lines.push(`  ${site.site.padEnd(28)} ${number(site.visitors).padStart(8)}`);
+  if (real) {
+    lines.push(`  ${'site'.padEnd(28)} ${'real'.padStart(8)} ${'tracker ids'.padStart(12)}`);
+    for (const site of real.sites.slice(0, 10)) {
+      if (!site.real && !site.trackerIds) continue;
+      lines.push(
+        `  ${site.site.padEnd(28)} ${number(site.real).padStart(8)} ${number(site.trackerIds).padStart(12)}` +
+          `${site.swarm ? '   swarm fakes "engaged": counted by second page view' : ''}`,
+      );
+    }
+  } else {
+    for (const site of snapshot.topSites) {
+      if (!site.visitors) continue;
+      lines.push(`  ${site.site.padEnd(28)} ${number(site.visitors).padStart(8)}`);
+    }
   }
 
   if (snapshot.notes.length) {
