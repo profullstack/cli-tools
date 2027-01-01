@@ -21,6 +21,7 @@ describe('judge', () => {
   it('tags a page with no tag, and keeps one whose only tag is ours', () => {
     expect(judge({})).toBe(true);
     expect(judge({ body: '<head>@TAG@</head>' })).toBe(true);
+    expect(judge({ body: `<head><script data-site="${ID}" data-feedback="off" src="https://crawlproof.com/stats.js" async></script></head>` })).toBe(true);
   });
   it('leaves a page that has a tag of its own', () => {
     const own = `<script data-site="${OTHER}" src="https://crawlproof.com/stats.js"></script>`;
