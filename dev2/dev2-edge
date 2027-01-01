@@ -65,6 +65,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import headers_map  # the @profullstack/headers tags at the edge (head_inject)
+import stats_tags  # the CrawlProof stats tag for sites without one: its own conf and its own `sync`
 EDGE = os.path.join(HERE, "edge")
 SPEC = os.path.join(EDGE, "edge.json")
 DEV2_HOST = os.environ.get("DEV2_HOST", "dev2.profullstack.com")
@@ -556,6 +557,8 @@ def caddy_site(site, s, inject=None, blog=None):
     if blog:
         lines += hosted_blog_handle(*blog)
     inj = head_inject_handles(*inject) if inject else []
+    if "proxy" in site:  # before head_inject: a page of a stats_tags host goes there, and gets both
+        inj = [stats_tags.caddy_import(site)] + inj
     if not site.get("static_cache"):
         lines += inj
     if "proxy" in site and site.get("retry"):
