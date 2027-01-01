@@ -1,0 +1,19 @@
+{
+ "//": "Which of our sites get the CrawlProof stats tag from the dev2 edge (dev2/stats_tags.py). Every active, tracked project of `owner` whose host this box serves and whose page has no stats.js of its own, except these.",
+ "owner": "47ba37b2-f5ff-49a8-9b94-7171868abf93",
+ "exclude": {
+  "webmail.pit.world": "mail: no script on pages that show messages",
+  "webmail.profullstack.com": "mail: no script on pages that show messages",
+  "app.logicsrc.com": "secrets vault",
+  "openaccess.logicsrc.com": "sign-in hub: codes in its URLs",
+  "deadman.switch.pit.world": "wallet recovery",
+  "live.streaming.pit.world": "stream server, no pages",
+  "gateway.c0mpute.com": "serves other people's apps",
+  "pit.world": "promises no counter on its results pages; the others load their own",
+  "airdpx.com": "not a fleet site",
+  "complymist.com": "not a fleet site",
+  "vipvap.xyz": "not a fleet site",
+  "preshy.dev": "not a fleet site",
+  "tomahawkedison.com": "not a fleet site"
+ }
+}

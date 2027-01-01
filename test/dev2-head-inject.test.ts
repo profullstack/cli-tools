@@ -248,7 +248,7 @@ describe('dev2-edge head_inject', () => {
 
   it('on a cached static site the route comes after the refresh-header rule and before the app paths', () => {
     const { caddy } = render();
-    expect(site(caddy, 'tavi.pit.world')).toContain(`\trequest_header -X-Edge-Refresh\n\t# head_inject: the page gets these names' @profullstack/headers tags (nginx 127.0.0.1:8462)\n${ROUTE('/', 'tavi.pit.world')}\t@pp0 path /bbs /bbs/*\n`);
+    expect(site(caddy, 'tavi.pit.world')).toContain(`\trequest_header -X-Edge-Refresh\n\timport /etc/caddy/stats.d/tavi.pit.world.caddy*\n\t# head_inject: the page gets these names' @profullstack/headers tags (nginx 127.0.0.1:8462)\n${ROUTE('/', 'tavi.pit.world')}\t@pp0 path /bbs /bbs/*\n`);
   });
 
   it('ships the map refresher and its timer with the bundle', () => {
