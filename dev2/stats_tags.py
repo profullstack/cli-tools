@@ -139,12 +139,15 @@ server {{
 
 MARK = "        # stats_tags: the CrawlProof stats tag, for hosts dev2/stats_tags.py lists.\n"
 LOCATION = re.compile(r"    location (?:= )?/[^\s{]* \{\n(?:        [^\n]*\n|\n)*?    \}\n")
+# nginx drops a server block's headers in a location that sets any of its own: never add the first.
+INHERITED = re.compile(r"(?m)^    (?:add_header|proxy_set_header|proxy_hide_header) ")
 OWN = re.compile(r"sub_filter|Accept-Encoding|add_header|proxy_hide_header")
 
 
 def patch_vhost(conf):
     """The vhost with the injection in each proxied https `location /` and head_inject page. Applying
-    it twice changes nothing. A location with filters or headers of its own is left alone."""
+    it twice changes nothing. A location with filters or headers of its own is left alone, and so is a
+    server whose locations inherit headers from it."""
     def loc(m):
         b = m.group(0)
         if MARK in b or "proxy_pass " not in b:
@@ -158,7 +161,7 @@ def patch_vhost(conf):
         return (b[:-len("    }\n")] + MARK + f"        proxy_set_header Accept-Encoding {AE_VAR};\n"
                 f"        sub_filter '</head>' '{TAG_VAR}</head>';\n        sub_filter_once on;\n"
                 "        sub_filter_last_modified on;\n" + CSP_LINES + "    }\n")
-    return "".join(LOCATION.sub(loc, p) if re.search(r"\n    listen [^;]*\bssl\b", p) else p
+    return "".join(LOCATION.sub(loc, p) if re.search(r"\n    listen [^;]*\bssl\b", p) and not INHERITED.search(p) else p
                    for p in re.split(r"(?m)^(?=server \{)", conf))
 
 

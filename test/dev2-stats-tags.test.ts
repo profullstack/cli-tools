@@ -73,7 +73,8 @@ server {
   const r = run(`v = ${JSON.stringify(vhost)}
 n = t.patch_vhost(v)
 own = v.replace("    location / {\\n        proxy_pass http://app;", "    location / {\\n        proxy_pass http://app;\\n        add_header X-A 1;")
-print(json.dumps({"out": n, "twice": t.patch_vhost(n) == n, "ready": sorted(t.vhost_hosts(n)[1]), "before": sorted(t.vhost_hosts(v)[1]), "own": sorted(t.vhost_hosts(t.patch_vhost(own))[1])}))`);
+inh = v.replace("    server_name a.com www.a.com;", "    server_name a.com www.a.com;\n    proxy_set_header Host $host;")
+print(json.dumps({"out": n, "twice": t.patch_vhost(n) == n, "ready": sorted(t.vhost_hosts(n)[1]), "before": sorted(t.vhost_hosts(v)[1]), "own": sorted(t.vhost_hosts(t.patch_vhost(own))[1]), "inherits": t.patch_vhost(inh) == inh}))`);
   it('adds the filter to the catch-all and the home page, once', () => {
     expect(r.out).toContain("'$profullstack_head_tags$crawlproof_stats_tag</head>'");
     expect(r.out).toContain("sub_filter '</head>' '$crawlproof_stats_tag</head>'");
@@ -86,6 +87,7 @@ print(json.dumps({"out": n, "twice": t.patch_vhost(n) == n, "ready": sorted(t.vh
     expect(r.out).toContain('location /api/ {\n        proxy_pass http://app;\n    }');
     expect(r.out.split('server {')[1]).not.toContain('stats');
   });
+  it('does not touch a server whose locations inherit its headers', () => expect(r.inherits).toBe(true));
   it('does not touch a location with headers of its own', () => expect(r.own).toEqual([]));
 });
 
