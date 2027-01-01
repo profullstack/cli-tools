@@ -6,6 +6,8 @@
   "webmail.profullstack.com": "mail: no script on pages that show messages",
   "app.logicsrc.com": "secrets vault",
   "openaccess.logicsrc.com": "sign-in hub: codes in its URLs",
+  "encryptfiles.pwa.pit.world": "file passwords are typed here",
+  "encryptfil.es": "file passwords are typed here",
   "deadman.switch.pit.world": "wallet recovery",
   "live.streaming.pit.world": "stream server, no pages",
   "gateway.c0mpute.com": "serves other people's apps",

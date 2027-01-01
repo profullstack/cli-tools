@@ -9,7 +9,7 @@ The CrawlProof stats tag for our sites that do not carry one, added at the dev2 
 
 A project on crawlproof.com is tracked from the moment it exists, but nothing is counted until its
 pages load stats.js. Here that needs no change to the app: nginx puts
-  <script data-site="<project id>" data-feedback="off" src="https://crawlproof.com/stats.js" async></script>
+  <script data-site="<project id>" data-via="edge" src="https://crawlproof.com/stats.js" async></script>
 before </head> of every HTML page of the host, and lets crawlproof.com through the page's
 Content-Security-Policy (script-src and connect-src), which would otherwise block it.
 
@@ -46,8 +46,8 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 
 def tag(project):
     assert ID_RE.fullmatch(project), project
-    # Counting only: the survey stats.js can also show needs styles many of these pages' policies refuse.
-    return f'<script data-site="{project}" data-feedback="off" src="{ORIGIN}/stats.js" async></script>'
+    # data-via only tells our tag from an app's own for the same project.
+    return f'<script data-site="{project}" data-via="edge" src="{ORIGIN}/stats.js" async></script>'
 
 
 # ---------------------------------------------------------------- rendering
@@ -246,7 +246,9 @@ def judge(host, pid, status, final, headers, body):
         return False, f"goes to {final[:60]}"
     if status != 200 or "</head>" not in body:
         return False, f"no page ({status})"
-    rest = body.replace(tag(pid), "")  # exactly ours: an app's own tag for the same project differs in data-feedback
+    # Ours, as rendered now or before 2027-01-02 (data-feedback). An app's own tag has neither mark.
+    ours = re.escape(tag(pid)).replace('data\\-via="edge"', '(?:data-via="edge"|data-feedback="off")')
+    rest = re.sub(ours, "", body)
     if "crawlproof.com/stats.js" in rest or "crawlproof.com\\/stats.js" in rest:
         return False, "has its own tag"
     if pid in rest:  # added by a script of the app's: its id is in the page, the tag is not
