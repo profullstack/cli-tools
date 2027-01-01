@@ -392,3 +392,11 @@ the same for 13 apps on `c0mpute apps`, from the machine that owns each one and 
 of its last record. A version that does not become the healthy primary is replaced by the previous
 image. An app with state is away for about a minute while it changes over. Read the note at the
 top of the script before adding an app.
+
+## Stats tag at the edge (`stats_tags.py`)
+
+Every active, tracked CrawlProof project of ours that this box serves gets `stats.js` in its pages,
+without a change to the app. `stats_tags.py plan` says which hosts and why the others do not;
+`sync --yes` (cron, hourly) applies it, patching a vhost the first time its host needs the tag;
+`off` stops it everywhere. Hosts that must not be tagged are in `stats-tags.json`, with the reason.
+`dev2-edge` only adds one `import /etc/caddy/stats.d/<site>.caddy*` line to each proxied Caddy site.

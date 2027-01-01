@@ -26,6 +26,7 @@ describe('judge', () => {
     const own = `<script data-site="${OTHER}" src="https://crawlproof.com/stats.js"></script>`;
     expect(judge({ body: `<head>${own}</head>` })).toBe(false);
     expect(judge({ body: `<head>@TAG@</head>${own}` })).toBe(false);
+    expect(judge({ body: `<head><script data-site="${ID}" src="https://crawlproof.com/stats.js" async></script></head>` })).toBe(false);
     expect(judge({ body: `<head></head><script>load("${ID}")</script>` })).toBe(false);
   });
   it('leaves redirects to another host, non-pages and policies a host name cannot open', () => {

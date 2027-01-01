@@ -9,7 +9,7 @@ The CrawlProof stats tag for our sites that do not carry one, added at the dev2 
 
 A project on crawlproof.com is tracked from the moment it exists, but nothing is counted until its
 pages load stats.js. Here that needs no change to the app: nginx puts
-  <script data-site="<project id>" src="https://crawlproof.com/stats.js" async></script>
+  <script data-site="<project id>" data-feedback="off" src="https://crawlproof.com/stats.js" async></script>
 before </head> of every HTML page of the host, and lets crawlproof.com through the page's
 Content-Security-Policy (script-src and connect-src), which would otherwise block it.
 
@@ -46,7 +46,8 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chr
 
 def tag(project):
     assert ID_RE.fullmatch(project), project
-    return f'<script data-site="{project}" src="{ORIGIN}/stats.js" async></script>'
+    # Counting only: the survey stats.js can also show needs styles many of these pages' policies refuse.
+    return f'<script data-site="{project}" data-feedback="off" src="{ORIGIN}/stats.js" async></script>'
 
 
 # ---------------------------------------------------------------- rendering
@@ -242,7 +243,7 @@ def judge(host, pid, status, final, headers, body):
         return False, f"goes to {final[:60]}"
     if status != 200 or "</head>" not in body:
         return False, f"no page ({status})"
-    rest = body.replace(tag(pid), "")
+    rest = body.replace(tag(pid), "")  # exactly ours: an app's own tag for the same project differs in data-feedback
     if "crawlproof.com/stats.js" in rest or "crawlproof.com\\/stats.js" in rest:
         return False, "has its own tag"
     if pid in rest:  # added by a script of the app's: its id is in the page, the tag is not
@@ -286,26 +287,31 @@ def plan(log=print, patch=False):
     if len(want) < 50:
         sys.exit(f"stats_tags: only {len(want)} tracked hosts came back, not trusting that")
     caddy = caddy_sites(edge, s, want)
-    if patch:  # a new or re-rendered vhost
-        vhosts([h for h in want if h not in caddy], True)
-    names, ready = set(), set()
-    for text in read_vhosts().values():
-        n, d = vhost_hosts(text)
-        names |= n
-        ready |= d
+    def scan():
+        pairs = [vhost_hosts(text) for text in read_vhosts().values()]
+        return set().union(*(n for n, _ in pairs)), set().union(*(d for _, d in pairs))
+    names, ready = scan()
     here = [h for h in want if h in caddy or h in names]
-    now, tags = current(), {}
+    now, tags, said = current(), {}, {}
     with concurrent.futures.ThreadPoolExecutor(8) as ex:
         for h, got in zip(here, ex.map(probe, here)):
             yes, why = judge(h, want[h], *got)
             if yes is None:
                 yes = now.get(h) == want[h]
                 why = f"{why}: {'kept' if yes else 'left alone'}"
-            if yes and h not in caddy and h not in ready:
-                yes, why = False, "its vhost has no injection (`stats_tags.py vhosts " + h + "`)"
-            if yes:
-                tags[h] = want[h]
-            log(f"{'TAG ' if yes else '  - '} {h}{'  ' + why if why else ''}")
+            said[h] = (yes, why)
+    need = [h for h in here if said[h][0] and h not in caddy and h not in ready]
+    if need and patch:  # only the vhosts of hosts that get a tag: new ones, and ones re-rendered since
+        if vhosts(need, True):
+            sys.exit(1)
+        ready = scan()[1]
+    for h in here:
+        yes, why = said[h]
+        if yes and h not in caddy and h not in ready:
+            yes, why = not patch, "its vhost has to be patched first" if not patch else "its vhost could not be patched"
+        if yes:
+            tags[h] = want[h]
+        log(f"{'TAG ' if yes else '  - '} {h}{'  ' + why if why else ''}")
     for h in sorted(set(want) - set(here)):
         log(f"  ? {h}  not served by this box")
     snippets = {}
