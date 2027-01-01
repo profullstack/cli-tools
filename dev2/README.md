@@ -384,3 +384,11 @@ local build. Apply the generated configuration through the standard
 deploys each merge of the sites that run on seed.vienna: brisk.news, c0ncerts.com, icemap.app,
 saasrow.com and weedforcrypto.com. `--status` lists live, tip and holds. Their `deploy-app.sh`
 must include `docker-compose.vienna.yml`, or the app loses its tailnet port and the site goes down.
+
+## Backends on c0mpute apps
+
+`apps-auto-deploy.py` (cron every 5 minutes, installed as `~/.local/bin/apps-auto-deploy`) does
+the same for 13 apps on `c0mpute apps`, from the machine that owns each one and with the settings
+of its last record. A version that does not become the healthy primary is replaced by the previous
+image. An app with state is away for about a minute while it changes over. Read the note at the
+top of the script before adding an app.
